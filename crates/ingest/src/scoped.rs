@@ -716,13 +716,15 @@ fn resolve_session(
           kind: facts.kind,
           path: interner.intern(&facts.path),
           exported: facts.exported,
+          family: vorpal_resolve::Family::of_path(&facts.path),
           owner,
         },
       );
     }
     for (qualified, facts) in cpp_bodies {
       table.insert(interner, &qualified, vorpal_resolve::Symbol {
-        id: NodeId::new(facts.id), kind: facts.kind, path: interner.intern(&facts.path), exported: facts.exported, owner: None,
+        id: NodeId::new(facts.id), kind: facts.kind, path: interner.intern(&facts.path), exported: facts.exported,
+        family: vorpal_resolve::Family::of_path(&facts.path), owner: None,
       });
     }
   }

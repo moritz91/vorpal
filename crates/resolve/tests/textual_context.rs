@@ -10,6 +10,7 @@ fn symbol<'i>(itn: &'i Interner, id: u64, path: &str) -> Symbol<'i> {
     kind: SymbolKind::Function,
     path: itn.intern(path),
     exported: false,
+    family: vorpal_resolve::Family::of_path(path),
     owner: None,
   }
 }

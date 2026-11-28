@@ -16,6 +16,8 @@
 //! [`vorpal_kg::Kg`] via [`SymbolTable::from_kg`]) plus [`Reference`]s to [`resolve_all`].
 
 mod context;
+mod family;
+pub use family::Family;
 pub use context::{ContextId, ContextScope, ReferenceContext};
 pub mod intern;
 mod reach;

@@ -54,6 +54,9 @@ pub struct Symbol<'i> {
   pub path: NameId<'i>,
   /// Whether the definition is visible across files.
   pub exported: bool,
+  /// The language family of `path` ([`Family::of_path`]): a reference binds only to
+  /// definitions of its own family (or of an unknown one).
+  pub family: crate::Family,
   /// The containing definition's name for members (`Kg` for `Kg.load`), `None` for top-level
   /// items — the target side of qualified-reference matching (§3.3).
   pub owner: Option<NameId<'i>>,
@@ -468,6 +471,7 @@ impl<'i> SymbolTable<'i> {
             kind: node.kind,
             path: interner.intern(node.path),
             exported: node.exported,
+            family: crate::Family::of_path(node.path),
             owner,
           },
         );
