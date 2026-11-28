@@ -801,6 +801,7 @@ impl RetainedIndex {
               kind,
               path: interner.intern(row_path),
               exported,
+              family: vorpal_resolve::Family::of_path(row_path),
               owner,
             });
         }

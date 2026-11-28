@@ -25,6 +25,7 @@ fn sym(id: u64, kind: SymbolKind, path: &str, exported: bool) -> Symbol<'static>
     kind,
     path: itn().intern(path),
     exported,
+    family: vorpal_resolve::Family::of_path(path),
     owner: None,
   }
 }

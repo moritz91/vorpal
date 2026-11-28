@@ -1829,6 +1829,7 @@ pub(crate) fn build_symbol_table_over<'i>(
             kind,
             path: path_id,
             exported,
+            family: vorpal_resolve::Family::of_path(path),
             owner,
           },
         );
@@ -1929,6 +1930,7 @@ mod sharded_table_tests {
             kind,
             path: itn().intern(path),
             exported,
+            family: vorpal_resolve::Family::of_path(path),
             owner,
           },
         );

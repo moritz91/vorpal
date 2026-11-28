@@ -353,6 +353,7 @@ impl Resolver {
   ) -> Resolution {
     let ResolveScratch {
       reachable,
+      same_family,
       refined,
       local,
       visible,
@@ -405,6 +406,25 @@ impl Resolver {
       } else {
         unfiltered
       };
+    // The family gate (`Family`): a name binds only to definitions in the referring file's
+    // language family. A Rust call is never a Python script's function of the same name; when
+    // every candidate is foreign, the name is external to this language's tree (candidates 0).
+    // A call also never binds to a module or package: `flag.store(true)` is not `mod store`.
+    // (Before the gate, a foreign homonym usually made such a name a tie that a method call
+    // refused; with it alone, the module would bind.) Imports, types and uses keep them.
+    // The common case, every candidate admitted, filters nothing and copies nothing.
+    let from_family = crate::Family::of_path(interner.text_of(reference.from_path));
+    let call = reference.kind == RefKind::Call;
+    let admitted = |s: &Symbol<'i>| {
+      from_family.admits(s.family) && !(call && matches!(s.kind, SymbolKind::Module | SymbolKind::Package))
+    };
+    let candidates: &[Symbol<'i>] = if candidates.iter().all(admitted) {
+      candidates
+    } else {
+      same_family.clear();
+      same_family.extend(candidates.iter().copied().filter(admitted));
+      same_family
+    };
     // A bare name in a file whose own import provably bound it (the qualified import
     // resolved to a single corroborated target — ties never seed bindings, so ambiguity
     // cannot launder through here) resolves to that import's target, unless a local
@@ -603,6 +623,8 @@ fn prefer_cpp_body(symbols: &mut Vec<Symbol<'_>>) -> bool {
 struct ResolveScratch<'i> {
   /// Include-gated candidate list (the macro gate's output).
   reachable: Vec<Symbol<'i>>,
+  /// The family gate's output, when it removes any candidate.
+  same_family: Vec<Symbol<'i>>,
   refined: Vec<Symbol<'i>>,
   local: Vec<Symbol<'i>>,
   visible: Vec<Symbol<'i>>,
@@ -1391,12 +1413,72 @@ mod tests {
       kind: SymbolKind::Function,
       path: itn().intern(path),
       exported,
+      family: crate::Family::of_path(path),
       owner: owner.map(|o| itn().intern(o)),
     }
   }
 
   fn call(name: &str, from_path: &str) -> Reference<'static> {
     Reference::new(itn(), NodeId::new(0), from_path, name, RefKind::Call)
+  }
+
+  #[test]
+  fn a_name_binds_only_within_its_language_family() {
+    let mut table = SymbolTable::new();
+    // `sync_dir`: two Rust definitions and two Python ones, all exported.
+    table.insert(itn(), "sync_dir", symbol(1, "src/store.rs", true, None));
+    table.insert(itn(), "sync_dir", symbol(2, "src/other.rs", true, None));
+    table.insert(itn(), "sync_dir", symbol(3, "scripts/bench.py", true, None));
+    table.insert(itn(), "sync_dir", symbol(4, "scripts/soak.py", true, None));
+    // `write`: only in Python and shell.
+    table.insert(itn(), "write", symbol(5, "scripts/contend.py", true, None));
+    table.insert(itn(), "write", symbol(6, "scripts/run.sh", true, None));
+    // `open`: one Rust, one Python.
+    table.insert(itn(), "open", symbol(7, "src/repo.rs", true, None));
+    table.insert(itn(), "open", symbol(8, "scripts/io.py", true, None));
+    // `helper`: in C++ and in a file of no known language.
+    table.insert(itn(), "helper", symbol(9, "src/util.cpp", true, None));
+    table.insert(itn(), "helper", symbol(10, "gen/helper.xyz", true, None));
+    table.finalize();
+    let resolve = |name: &str, from: &str| Resolver::new().resolve(itn(), &table, &call(name, from), None);
+
+    // A Rust tie stays among Rust definitions: the Python ones are not weighed.
+    let r = resolve("sync_dir", "src/repo.rs");
+    assert_eq!(r.reason, ResolveReason::VisibleTie);
+    assert_eq!(r.candidates, 2);
+    let tied: Vec<u32> = r.alternatives.0[..r.alternatives.1 as usize].to_vec();
+    assert_eq!((r.target, tied), (Some(NodeId::new(1)), vec![2]));
+    // And from Python, among Python.
+    let r = resolve("sync_dir", "scripts/x.py");
+    assert_eq!((r.target, r.candidates), (Some(NodeId::new(3)), 2));
+
+    // Only foreign definitions: external to this language's tree, not a guess, not masked.
+    let r = resolve("write", "src/wal.rs");
+    assert_eq!((r.target, r.candidates, r.reason), (None, 0, ResolveReason::None));
+
+    // One per language: each side binds its own, uniquely.
+    let r = resolve("open", "src/main.rs");
+    assert_eq!((r.target, r.reason, r.candidates), (Some(NodeId::new(7)), ResolveReason::VisibleExport, 1));
+    assert_eq!(resolve("open", "scripts/y.py").target, Some(NodeId::new(8)));
+
+    // A family spans languages that call each other (C into C++); an unknown file restricts
+    // nothing, on either side.
+    let r = resolve("helper", "src/main.c");
+    assert_eq!((r.reason, r.candidates), (ResolveReason::VisibleTie, 2), "C++ and the unknown file");
+    assert_eq!(resolve("helper", "build/rules.xyz").candidates, 2);
+    assert_eq!(resolve("sync_dir", "Makefile").candidates, 4, "an unknown referrer keeps every candidate");
+  }
+
+  #[test]
+  fn a_call_never_binds_to_a_module_but_an_import_does() {
+    let mut table = SymbolTable::new();
+    table.insert(itn(), "store", Symbol { kind: SymbolKind::Module, ..symbol(1, "src/lib.rs", true, None) });
+    table.insert(itn(), "store", Symbol { kind: SymbolKind::Package, ..symbol(2, "src/pkg.rs", true, None) });
+    table.finalize();
+    let r = Resolver::new().resolve(itn(), &table, &call("store", "src/fuse.rs").with_form(RefForm::Method), None);
+    assert_eq!((r.target, r.candidates), (None, 0), "`flag.store(true)` is not `mod store`");
+    let import = Reference::new(itn(), NodeId::new(0), "src/fuse.rs", "store", RefKind::Import);
+    assert_eq!(Resolver::new().resolve(itn(), &table, &import, None).candidates, 2, "an import still sees them");
   }
 
   #[test]
