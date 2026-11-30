@@ -859,6 +859,33 @@ impl PackWriter {
     self.tx.clone()
   }
 
+  /// Append `msgs` and [`finish`](PackWriter::finish), with the appends fed from their own
+  /// thread while `finish` drains them. Feeding the channel (bounded, 1024) from the thread
+  /// that then finishes blocks for good past its capacity: a compose with more than 1024
+  /// fresh products hung that way (seen from Loom, with 6000 files re-mirrored at once).
+  pub fn finish_with(
+    self,
+    msgs: impl IntoIterator<Item = PackMsg> + Send,
+    live: impl IntoIterator<Item = String>,
+  ) -> io::Result<()> {
+    let sink = self.sink();
+    std::thread::scope(|scope| {
+      let feeder = scope.spawn(move || {
+        for msg in msgs {
+          // A closed sink means `finish` failed: its error is the one reported.
+          if sink.send(msg).is_err() {
+            break;
+          }
+        }
+      });
+      let finished = self.finish(live);
+      feeder
+        .join()
+        .map_err(|_| io::Error::other("pack: the feeding thread panicked"))?;
+      finished
+    })
+  }
+
   /// Drain every append (streamed to disk as it arrives — bounded memory), carry entries for
   /// every path in `live` that was not re-appended from the prior generation's pack, then
   /// publish the **canonical** pack (a pure function of the `(path, body)` set) plus its
@@ -1188,6 +1215,21 @@ mod tests {
 
   fn bucketed_writer(dir: &Path, reader: Option<Arc<PackReader>>, root: &str) -> PackWriter {
     PackWriter::new(dir, reader, Some(root.to_string()), PackFormat::Bucketed)
+  }
+
+  #[test]
+  fn more_appends_than_the_channel_holds_are_fed_while_finish_drains() {
+    let dir = scratch_dir("feed");
+    let msgs: Vec<PackMsg> = (0..3000)
+      .map(|i| PackMsg {
+        path: format!("f{i}.rs"),
+        body: format!("body {i}").into_bytes(),
+      })
+      .collect();
+    flat_writer(&dir, None).finish_with(msgs, Vec::new()).unwrap();
+    let reader = PackReader::open(&dir).unwrap();
+    assert_eq!(reader.get("f0.rs"), Some(&b"body 0"[..]));
+    assert_eq!(reader.get("f2999.rs"), Some(&b"body 2999"[..]));
   }
 
   #[test]

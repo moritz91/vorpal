@@ -755,14 +755,10 @@ impl ServedPersist {
             Some(tree_root.clone()),
             format,
           );
-          let sink = writer.sink();
-          for (path, body) in new_products {
-            sink
-              .send(PackMsg { path, body })
-              .map_err(|_| std::io::Error::other("pack sink closed"))?;
-          }
-          drop(sink);
-          writer.finish(manifest.entries().iter().map(|entry| entry.path.clone()))
+          writer.finish_with(
+            new_products.into_iter().map(|(path, body)| PackMsg { path, body }),
+            manifest.entries().iter().map(|entry| entry.path.clone()),
+          )
         });
         let evidence_task = scope.spawn(|| {
           let evidence_layout = match &evidence_bases {
