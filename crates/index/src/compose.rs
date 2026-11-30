@@ -282,14 +282,12 @@ pub(crate) fn try_respan_compose(
     Some(tree_root.to_string()),
     vorpal_ingest::PackFormat::Bucketed,
   );
-  let sink = writer.sink();
-  for (path, bytes) in fresh_products {
-    sink
-      .send(PackMsg { path, body: bytes })
-      .map_err(|_| io::Error::other("respan: pack sink closed"))?;
-  }
-  drop(sink);
-  writer.finish(manifest.entries().iter().map(|entry| entry.path.clone()))?;
+  writer.finish_with(
+    fresh_products
+      .into_iter()
+      .map(|(path, bytes)| PackMsg { path, body: bytes }),
+    manifest.entries().iter().map(|entry| entry.path.clone()),
+  )?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
   commit_generation(out, prior, staging)?;
@@ -818,17 +816,14 @@ pub(crate) fn try_defs_stable_compose(
     Some(tree_root.to_string()),
     vorpal_ingest::PackFormat::Bucketed,
   );
-  let sink = writer.sink();
-  for file in &mut sealed {
-    sink
-      .send(PackMsg {
-        path: file.path.clone(),
-        body: std::mem::take(&mut file.fresh_bytes),
-      })
-      .map_err(|_| io::Error::other("defs-stable: pack sink closed"))?;
-  }
-  drop(sink);
-  writer.finish(manifest.entries().iter().map(|e| e.path.clone()))?;
+  let fresh: Vec<PackMsg> = sealed
+    .iter_mut()
+    .map(|file| PackMsg {
+      path: file.path.clone(),
+      body: std::mem::take(&mut file.fresh_bytes),
+    })
+    .collect();
+  writer.finish_with(fresh, manifest.entries().iter().map(|e| e.path.clone()))?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
   commit_generation(out, prior, staging)?;
@@ -1425,17 +1420,14 @@ pub(crate) fn try_defs_changed_compose(
     Some(tree_root.to_string()),
     vorpal_ingest::PackFormat::Bucketed,
   );
-  let sink = writer.sink();
-  for file in &mut sealed {
-    sink
-      .send(PackMsg {
-        path: file.path.clone(),
-        body: std::mem::take(&mut file.fresh_bytes),
-      })
-      .map_err(|_| io::Error::other("defs-changed: pack sink closed"))?;
-  }
-  drop(sink);
-  writer.finish(manifest.entries().iter().map(|e| e.path.clone()))?;
+  let fresh: Vec<PackMsg> = sealed
+    .iter_mut()
+    .map(|file| PackMsg {
+      path: file.path.clone(),
+      body: std::mem::take(&mut file.fresh_bytes),
+    })
+    .collect();
+  writer.finish_with(fresh, manifest.entries().iter().map(|e| e.path.clone()))?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
   commit_generation(out, prior, staging)?;
