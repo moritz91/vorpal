@@ -73,7 +73,7 @@ fn cpp_calls_select_the_body_of_the_typed_receiver() {
     vorpal_ingest::encode_product_into(&product, &mut bytes);
     let view = vorpal_ingest::decode_product_view(&bytes).unwrap();
     let interner = vorpal_ingest::Interner::default();
-    let mut scratch = vorpal_ingest::Ingestor::new(&interner, vorpal_ingest::OutlineExtractor::new().unwrap());
+    let mut scratch = vorpal_ingest::Ingestor::new(&interner, Some(&root), vorpal_ingest::OutlineExtractor::new().unwrap());
     let ords = scratch.ingest_product_mapped(&path, product);
     let key = vorpal_kg::identity::FileKey::of(vorpal_kg::identity::tree_relative(&path, &root)).0;
     let reach = vorpal_ingest::ReachGraph::decode(&fs::read(generation.join(vorpal_ingest::REACH_GRAPH_FILE)).unwrap()).unwrap();

@@ -51,7 +51,7 @@ impl FileExtractor for StubExtractor {
 
 #[test]
 fn streams_indexes_and_skips_by_content_hash() {
-  let mut ing = Ingestor::new(itn(), StubExtractor);
+  let mut ing = Ingestor::new(itn(), None, StubExtractor);
 
   assert_eq!(ing.ingest_source("a.x", "aaa"), FileOutcome::Indexed);
   assert_eq!(ing.ingest_source("b.x", "bbbb"), FileOutcome::Indexed);

@@ -321,7 +321,7 @@ fn item(
 
 #[test]
 fn resolves_a_call_across_files_in_a_real_kg() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file(
     "b.rs",
     &[item(SymbolType::Function, "target", "fn target()", true)],

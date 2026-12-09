@@ -178,7 +178,7 @@ fn templated_methods_retain_parent_and_physical_name_capture() {
       .with_cpp_textual_include_contexts(&[vorpal_ingest::CppTextualIncludeContext {
         root: root.clone(),
         includes: vec![dir_path.join("part.cc")]
-      }])
+      }], None)
       .is_err(),
     "production must decline foreign member parents, not fabricate a class stub"
   );
@@ -201,7 +201,7 @@ fn repeated_original_identity_declines_before_graph_writer_handoff() {
       .with_cpp_textual_include_contexts(&[vorpal_ingest::CppTextualIncludeContext {
         root,
         includes: vec![part]
-      }])
+      }], None)
       .is_err(),
     "conflicting physical provenance cannot reach the writer as one identity"
   );

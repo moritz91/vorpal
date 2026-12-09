@@ -1184,7 +1184,7 @@ fn fresh_native_stringification_and_pasting_keep_original_names_and_arguments() 
         ..Default::default()
       };
       let product = env
-        .extractor()
+        .extractor(None)
         .unwrap()
         .extract_product(path.to_str().unwrap(), &source)
         .unwrap();
@@ -1323,7 +1323,7 @@ fn fresh_compiler_products_keep_original_sites_and_never_authorize_replay() {
       ..Default::default()
     };
     assert!(!env.is_default());
-    let extractor = env.extractor().unwrap();
+    let extractor = env.extractor(None).unwrap();
     let path = path.to_str().unwrap();
     assert_eq!(extractor.extraction_identity_for_path(path), None);
     let product = extractor.extract_product(path, &source).unwrap();

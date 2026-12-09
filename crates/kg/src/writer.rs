@@ -30,10 +30,18 @@ pub struct NodeDef<'a> {
   pub span: (u32, u32),
 }
 
-/// The exact durable identity stored by `define`, independent of dense IDs.
-pub fn external_entity_id(path: &str, entity_path: &str) -> u128 {
-  let key = CanonicalKey::of(path, entity_path);
+/// The exact durable identity stored by `define`, independent of dense IDs: of `path` relative to
+/// `identity_root` (the canonicalized tree root), so the same tree has the same identities
+/// wherever it is mounted (the spelling law of [`crate::identity`]). `None` hashes `path` as
+/// given: for trees whose paths are already relative (tests, in-memory sources).
+pub fn external_entity_id(identity_root: Option<&str>, path: &str, entity_path: &str) -> u128 {
+  let key = external_key(identity_root, path, entity_path);
   u128::from_le_bytes(key.as_bytes()[..16].try_into().unwrap())
+}
+
+fn external_key(identity_root: Option<&str>, path: &str, entity_path: &str) -> CanonicalKey {
+  let path = identity_root.map_or(path, |root| crate::identity::tree_relative(path, root));
+  CanonicalKey::of(path, entity_path)
 }
 
 /// Where the writer's string heap lives. Shard writers and small trees build in RAM; the
@@ -130,21 +138,35 @@ pub struct KgWriter {
   sig_off: Vec<u32>,
   sig_len: Vec<u32>,
   content_hash: Vec<u64>,
-  /// Durable external id (IMPROVEMENTS 07-29 §2): the first 128 bits of the node's canonical
-  /// key (`blake3(path, entity_path)`), split into two u64 columns. A pure function of the
-  /// symbol's logical identity, so it survives rebuilds and dense-id shifts; a move or rename
-  /// is an explicit identity transition (new key), never a silent reuse.
+  /// Durable external id (IMPROVEMENTS 07-29 §2): the first 128 bits of
+  /// `blake3(tree-relative path, entity_path)`, split into two u64 columns. A pure function of
+  /// the symbol's logical identity, so it survives rebuilds, dense-id shifts and the tree being
+  /// mounted elsewhere; a move or rename is an explicit identity transition (new key), never a
+  /// silent reuse. (The canonical key interns by the stored path, which may be absolute.)
   eid_lo: Vec<u64>,
   eid_hi: Vec<u64>,
   flags: Vec<u8>,
   span_start: Vec<u32>,
   span_end: Vec<u32>,
   source_contexts: std::collections::BTreeMap<u128, Box<vorpal_outline::model::DefinitionSourceContext>>,
+  /// The canonicalized tree root the external ids are relative to (see [`external_entity_id`]).
+  identity_root: Option<std::sync::Arc<str>>,
 }
 
 impl KgWriter {
-  pub fn new() -> Self {
-    Self::default()
+  /// A writer whose external ids hash paths relative to `identity_root`, the canonicalized
+  /// tree root of the build (`None`: paths as given, for trees already spelled relative).
+  pub fn new(identity_root: Option<&str>) -> Self {
+    Self { identity_root: identity_root.map(std::sync::Arc::from), ..Self::default() }
+  }
+
+  /// A writer with this one's identity root: a shard of the same build.
+  pub fn sibling(&self) -> Self {
+    Self { identity_root: self.identity_root.clone(), ..Self::default() }
+  }
+
+  pub fn identity_root(&self) -> Option<&str> {
+    self.identity_root.as_deref()
   }
 
   /// Pre-size for a known apply: `nodes` definitions (all thirteen dense columns, so a
@@ -195,7 +217,8 @@ impl KgWriter {
       self.sig_off.push(sig_off);
       self.sig_len.push(sig_len);
       self.content_hash.push(def.content_hash);
-      let kb = key.as_bytes();
+      let external = external_key(self.identity_root.as_deref(), def.path, def.entity_path);
+      let kb = external.as_bytes();
       self.eid_lo.push(u64::from_le_bytes(kb[0..8].try_into().unwrap()));
       self.eid_hi.push(u64::from_le_bytes(kb[8..16].try_into().unwrap()));
       self.flags.push(u8::from(def.exported));
@@ -428,6 +451,10 @@ impl KgWriter {
   /// next file (the per-file column/heap/map builds were the top allocation AND
   /// reallocation sites at kernel scale).
   pub fn absorb(&mut self, other: &mut KgWriter) -> u64 {
+    debug_assert!(
+      other.kind.is_empty() || other.identity_root == self.identity_root,
+      "absorbing a writer of another identity root"
+    );
     let id_base = self.kind.len() as u64;
     let heap_base = self.heap.len() as u32;
     self.heap.append(other.heap.bytes());

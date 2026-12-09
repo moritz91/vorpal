@@ -121,7 +121,8 @@ impl ExtractionEnv {
 
   /// The extractor this environment describes. Languages named by the sources must already be
   /// registered — dlopen is the caller's job (a one-shot at startup), never extraction's.
-  pub fn extractor(&self) -> Result<OutlineExtractor, String> {
+  /// `identity_root`: the canonicalized tree root the build's durable ids are relative to.
+  pub fn extractor(&self, identity_root: Option<&str>) -> Result<OutlineExtractor, String> {
     let extractor = OutlineExtractor::with_env(
       &self.outline_sources,
       &self.ref_spec_sources,
@@ -138,7 +139,7 @@ impl ExtractionEnv {
       Some(command) => extractor.with_cpp_macro_compiler(command.clone()),
       None => Ok(extractor),
     }?;
-    extractor.with_cpp_textual_include_contexts(&self.cpp_textual_include_contexts)
+    extractor.with_cpp_textual_include_contexts(&self.cpp_textual_include_contexts, identity_root)
   }
 
   /// Dynamic languages this environment extracts but does not canary-verify — computed against

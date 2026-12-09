@@ -48,7 +48,7 @@ fn external_header_changes_and_local_shadowing_rebuild_dependent_products() {
     0,
     "unchanged dependencies replay products"
   );
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let key = path.to_str().unwrap();
   let first = extractor.extraction_identity_for_path(key).unwrap();
   fs::write(
@@ -420,7 +420,7 @@ fn legacy_invocation_proofs_cannot_replay_a_false_clean_product() {
     fs::create_dir_all(out.join("products")).unwrap();
     fs::write(src.join("run.cc"), source).unwrap();
     let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![]), ..Default::default() };
-    let extractor = env.extractor().unwrap();
+    let extractor = env.extractor(None).unwrap();
     let manifest = Manifest::scan(&src, |_| true).unwrap();
     let stat = &manifest.entries()[0];
     let mut legacy = extractor.extract_product(&stat.path, source).unwrap();
@@ -514,7 +514,7 @@ fn unused_pragma_header_proofs_migrate_and_invocations_invalidate_replay() {
   let safe = "#define DIRECT() __pragma(pop_macro(\"CHECK\"))\n#define WRAPPER() DIRECT()\n#define CHECK(x) { sink(x); }\n";
   fs::write(&header, safe).unwrap();
   let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![sdk]), ..Default::default() };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let manifest = Manifest::scan(&src, |_| true).unwrap();
   let stat = &manifest.entries()[0];
   let mut legacy = extractor.extract_product(&stat.path, source).unwrap();
@@ -592,7 +592,7 @@ fn context_policy_migrations_remove_false_diagnostics() {
   fs::create_dir_all(out.join("products")).unwrap();
   fs::write(src.join("run.cc"), source).unwrap();
   let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![]), ..Default::default() };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let manifest = Manifest::scan(&src, |_| true).unwrap();
   let stat = &manifest.entries()[0];
   let mut legacy = extractor.extract_product(&stat.path, source).unwrap();
@@ -634,7 +634,7 @@ fn intact_guard_metadata_migrates_and_header_effects_invalidate_replay() {
   let safe = "#define BEGIN namespace sdk {\n#define END }\n#if defined(ENABLE)\nBEGIN\nextern const int variable;\nEND\n#endif\n";
   fs::write(&header, safe).unwrap();
   let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![sdk]), ..Default::default() };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let manifest = Manifest::scan(&src, |_| true).unwrap(); let stat = &manifest.entries()[0];
   let mut legacy = extractor.extract_product(&stat.path, source).unwrap(); assert_eq!(legacy.error_nodes, 0);
   let base = vorpal_ingest::extraction_identity_for_path(&stat.path, extractor.rules_digest()).unwrap();
@@ -669,7 +669,7 @@ fn literal_pragma_policy_migrates_and_alias_edits_revalidate_products() {
   let safe = "#pragma pack(push, 1)\n#pragma warning(push, 1)\n#pragma warning(disable: 4100 4996)\n#define CHECK(x) { sink(x); }\n#pragma warning(pop)\n#pragma pack(pop)\n";
   fs::write(&header, safe).unwrap();
   let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![sdk]), ..Default::default() };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let manifest = Manifest::scan(&src, |_| true).unwrap(); let stat = &manifest.entries()[0];
   let mut legacy = extractor.extract_product(&stat.path, source).unwrap(); assert_eq!(legacy.error_nodes, 0);
   let base = vorpal_ingest::extraction_identity_for_path(&stat.path, extractor.rules_digest()).unwrap();
@@ -704,7 +704,7 @@ fn literal_condition_policy_migrates_and_external_edits_revalidate_products() {
   let safe = "#define CHECK(x) { sink(x); }\n#if 0x10 == 020\nstruct First {};\n#elif (0b10 & 3) != 0\nstruct Second {};\n#endif\n";
   fs::write(&header, safe).unwrap();
   let env = ExtractionEnv { cpp_macro_include_roots: Some(vec![sdk]), ..Default::default() };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   let manifest = Manifest::scan(&src, |_| true).unwrap(); let stat = &manifest.entries()[0];
   let mut legacy = extractor.extract_product(&stat.path, source).unwrap(); assert_eq!(legacy.error_nodes, 0);
   let base = vorpal_ingest::extraction_identity_for_path(&stat.path, extractor.rules_digest()).unwrap();
@@ -744,7 +744,7 @@ fn dangling_else_header_edits_reparse_unchanged_sources_and_restore_scratch_grap
   let initial = build(&out); assert_eq!(initial.indexed, 1); assert_eq!(initial.error_nodes, 0);
   let original_generation = fs::read(out.join("CURRENT")).unwrap();
   assert_eq!(build(&out).indexed, 0);
-  let product = env.extractor().unwrap().extract_product(path.to_str().unwrap(), source).unwrap();
+  let product = env.extractor(None).unwrap().extract_product(path.to_str().unwrap(), source).unwrap();
   assert!(product.refs.iter().any(|r| r.name == "after" && &source[r.start as usize..r.end as usize] == "after()"));
   let modified = fs::metadata(&header).unwrap().modified().unwrap();
   fs::write(&header, closed).unwrap();
@@ -804,7 +804,7 @@ fn old_return_value_and_macro_save_proofs_cannot_replay_stale_errors() {
         cpp_macro_include_roots: Some(vec![]),
         ..Default::default()
       };
-      let extractor = env.extractor().unwrap();
+      let extractor = env.extractor(None).unwrap();
       let manifest = Manifest::scan(&src, |_| true).unwrap();
       let stat = &manifest.entries()[0];
       // Freeze the old declined proof/product identities: recomputing either

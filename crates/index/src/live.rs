@@ -229,7 +229,7 @@ impl LiveOverlay {
       }
     }
     let store_path = index_dir.join(format!(".overlay-{}.refs", std::process::id()));
-    let mut index = RetainedIndex::empty(&store_path)
+    let mut index = RetainedIndex::empty(Some(&overlay_root), &store_path)
       .map_err(|err| format!("overlay: ref store create failed: {err}"))?;
     // The tier seals in the generation's canonical order: bucket-major under the bucketed
     // format, path order otherwise — set BEFORE the first link so the retained-persist pin

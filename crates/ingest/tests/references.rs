@@ -29,7 +29,7 @@ fn find(kg: &vorpal_ingest::Kg, name: &str) -> NodeId {
 
 #[test]
 fn extracts_and_resolves_real_rust_calls() {
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   ing.ingest_source("lib.rs", SRC);
 
   // `run` calls `helper` (twice) — real call sites, extracted from the AST.

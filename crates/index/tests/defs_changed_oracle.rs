@@ -83,7 +83,7 @@ fn defs_changed_session_equals_scratch_for_the_closure() {
   encode_product_into(&product, &mut fresh_bytes);
   let fresh_view = vorpal_ingest::decode_product_view(&fresh_bytes).unwrap();
   let (fresh_ords, fresh_kg) = {
-    let mut scratch = vorpal_ingest::Ingestor::new(&interner, OutlineExtractor::new().unwrap());
+    let mut scratch = vorpal_ingest::Ingestor::new(&interner, Some(&tree_root), OutlineExtractor::new().unwrap());
     let ords = scratch
       .ingest_product_mapped(&b_path, vorpal_ingest::decode_product(&fresh_bytes).unwrap());
     (ords, scratch.seal())
@@ -120,7 +120,7 @@ fn defs_changed_session_equals_scratch_for_the_closure() {
   let a_bytes: Vec<u8> = pack.get(&a_path).expect("a product").to_vec();
   let a_view = vorpal_ingest::decode_product_view(&a_bytes).unwrap();
   let a_ords = {
-    let mut scratch = vorpal_ingest::Ingestor::new(&interner, OutlineExtractor::new().unwrap());
+    let mut scratch = vorpal_ingest::Ingestor::new(&interner, Some(&tree_root), OutlineExtractor::new().unwrap());
     scratch.ingest_product_mapped(&a_path, vorpal_ingest::decode_product(&a_bytes).unwrap())
   };
 

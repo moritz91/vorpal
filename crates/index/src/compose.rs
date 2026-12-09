@@ -199,7 +199,7 @@ pub(crate) fn try_respan_compose(
     let Ok(scratch_extractor) = OutlineExtractor::new() else {
       return Ok(None);
     };
-    let mut ingestor = vorpal_ingest::Ingestor::new(&interner, scratch_extractor);
+    let mut ingestor = vorpal_ingest::Ingestor::new(&interner, Some(tree_root), scratch_extractor);
     ingestor.ingest_product(&entry.path, fresh_product);
     let scratch_kg = ingestor.seal();
     let rel = vorpal_kg::identity::tree_relative(&entry.path, tree_root);
@@ -598,7 +598,7 @@ pub(crate) fn try_defs_stable_compose(
       let Ok(scratch_extractor) = OutlineExtractor::new() else {
         return Err(());
       };
-      let mut ingestor = vorpal_ingest::Ingestor::new(&interner, scratch_extractor);
+      let mut ingestor = vorpal_ingest::Ingestor::new(&interner, Some(tree_root), scratch_extractor);
       let layout_ords = ingestor.ingest_product_mapped(&entry.path, fresh_product);
       let scratch_kg = ingestor.seal();
       let rel = vorpal_kg::identity::tree_relative(&entry.path, tree_root);
@@ -1021,7 +1021,7 @@ pub(crate) fn try_defs_changed_compose(
       let Ok(scratch_extractor) = OutlineExtractor::new() else {
         return Err(());
       };
-      let mut ingestor = vorpal_ingest::Ingestor::new(&interner, scratch_extractor);
+      let mut ingestor = vorpal_ingest::Ingestor::new(&interner, Some(tree_root), scratch_extractor);
       let fresh_ords = ingestor.ingest_product_mapped(&entry.path, fresh_product);
       let fresh_kg = ingestor.seal();
       let rel = vorpal_kg::identity::tree_relative(&entry.path, tree_root);
@@ -1150,7 +1150,7 @@ pub(crate) fn try_defs_changed_compose(
     let Ok(map_extractor) = OutlineExtractor::new() else {
       return Ok(None);
     };
-    let mut mapper = vorpal_ingest::Ingestor::new(&interner, map_extractor);
+    let mut mapper = vorpal_ingest::Ingestor::new(&interner, Some(tree_root), map_extractor);
     let ords = mapper.ingest_product_mapped(path, product);
     dirty_views.push((*key, path.clone(), view, ords));
   }

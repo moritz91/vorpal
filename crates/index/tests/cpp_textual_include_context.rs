@@ -49,7 +49,7 @@ fn production_products_preserve_foreign_owner_evidence_and_all_original_parts() 
       ..Default::default()
     };
     assert!(!env.is_default());
-    let extractor = env.extractor().unwrap();
+    let extractor = env.extractor(None).unwrap();
     for path in std::iter::once(&root).chain(&includes) {
       let source = fs::read_to_string(path).unwrap();
       let key = fs::canonicalize(path).unwrap();
@@ -214,9 +214,9 @@ fn missing_or_ignored_inputs_and_overlapping_groups_cannot_hide_definitions() {
     cpp_textual_include_contexts: vec![group.clone(), group],
     ..Default::default()
   };
-  assert!(env.extractor().is_err());
+  assert!(env.extractor(None).is_err());
   env.cpp_textual_include_contexts.pop();
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   assert!(
     extractor
       .validate_cpp_context_manifest(std::iter::once(&src.join("root.cc")))

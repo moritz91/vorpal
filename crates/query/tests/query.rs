@@ -21,7 +21,7 @@ fn def<'a>(kind: SymbolKind, name: &'a str, path: &'a str, exported: bool) -> No
 /// helper (Method) → deserialize (calls, 100); main —data_flows(85)→ parse;
 /// Config is an unconnected Class.
 fn fixture() -> Kg {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   let main = writer.define(def(SymbolKind::Function, "main", "src/main.rs", true));
   let parse_fn = writer.define(def(SymbolKind::Function, "parse", "src/parse.rs", true));
   let validate = writer.define(def(SymbolKind::Function, "validate", "src/parse.rs", false));
@@ -350,7 +350,7 @@ fn degree_properties_and_ordered_comparisons() {
 #[test]
 fn scc_size_property_finds_recursion_knots() {
   // alpha ⇄ beta (mutual recursion) + gamma → alpha (acyclic caller).
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   let alpha = writer.define(def(SymbolKind::Function, "alpha", "src/knot.rs", true));
   let beta = writer.define(def(SymbolKind::Function, "beta", "src/knot.rs", false));
   let gamma = writer.define(def(SymbolKind::Function, "gamma", "src/main.rs", true));

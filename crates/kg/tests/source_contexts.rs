@@ -82,7 +82,7 @@ fn ingest(writer: &mut KgWriter, path: &str, items: &[OutlineItem<'_>]) -> FileB
 }
 
 fn graph(plain: bool) -> Kg {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   let mut files = vec![("head.cc", items("f", true, 8))];
   if plain {
     files.push(("a.cc", items("g", false, 8)));
@@ -138,9 +138,9 @@ fn original_parts_round_trip_flat_and_bucketed_with_required_metadata() {
 
 #[test]
 fn absorption_and_husk_reuse_do_not_lose_or_leak_contexts() {
-  let mut shard = KgWriter::new();
+  let mut shard = KgWriter::new(None);
   shard.ingest_file("head.cc", &items("f", true, 8));
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.absorb(&mut shard);
   shard.reset_for_reuse();
   shard.ingest_file("other.cc", &items("g", false, 8));
@@ -172,13 +172,13 @@ fn artifacts(path: &Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn tombstoned_contexts_and_shifted_dense_ids_match_scratch_exactly() {
-  let mut retained = KgWriter::new();
+  let mut retained = KgWriter::new(None);
   let _old = ingest(&mut retained, "head.cc", &items("f", true, 8));
   let plain = ingest(&mut retained, "a.cc", &items("g", false, 8));
   let current = ingest(&mut retained, "head.cc", &items("f", true, 12));
   let watermark = retained.edges_len();
   let (live, _) = retained.seal_canonical(&[plain, current], watermark);
-  let mut scratch = KgWriter::new();
+  let mut scratch = KgWriter::new(None);
   ingest(&mut scratch, "a.cc", &items("g", false, 8));
   ingest(&mut scratch, "head.cc", &items("f", true, 12));
   let scratch = scratch.seal();
@@ -232,7 +232,7 @@ fn malformed_mixed_or_inconsistent_metadata_is_rejected() {
 
 #[test]
 fn ordinary_graphs_remain_without_context_artifacts() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("other.cc", &items("g", false, 8));
   let kg = writer.seal();
   let dir = tempfile::tempdir().unwrap();
@@ -257,7 +257,7 @@ fn coincident_physical_occurrences_keep_all_real_paths_after_load() {
         },
       });
   }
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("head.cc", &definitions);
   let graph = writer.seal();
   let dir = tempfile::tempdir().unwrap();

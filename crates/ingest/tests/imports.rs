@@ -11,7 +11,7 @@ fn itn() -> &'static vorpal_ingest::Interner {
 
 #[test]
 fn extracts_and_resolves_rust_imports() {
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   ing.ingest_source("b.rs", "pub fn target() -> i32 {\n    0\n}\n");
   ing.ingest_source(
     "a.rs",

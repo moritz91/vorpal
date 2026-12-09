@@ -62,6 +62,7 @@ fn retained_edits_link_identical_to_scratch_pipeline() {
   ];
   let mut retained = RetainedIndex::build(
     itn(),
+    None,
     &root.join("refs.store"),
     initial.iter().map(|(p, b)| (*p, b.as_slice())),
   )
@@ -90,7 +91,7 @@ fn retained_edits_link_identical_to_scratch_pipeline() {
         )
       })
       .collect();
-  let mut scratch = Ingestor::new(itn(), extractor);
+  let mut scratch = Ingestor::new(itn(), None, extractor);
   for (path, product) in scratch_products {
     scratch.ingest_product(path, product);
   }
@@ -126,6 +127,7 @@ fn retained_edits_link_identical_to_scratch_pipeline() {
   ];
   let mut fresh = RetainedIndex::build(
     itn(),
+    None,
     &root.join("refs2.store"),
     fresh_inputs.iter().map(|(p, b)| (*p, b.as_slice())),
   )

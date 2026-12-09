@@ -64,7 +64,7 @@ pub fn consume(r: Reader<'_>) -> u8 {
 
 #[test]
 fn generic_impl_methods_share_the_types_identity() {
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   ing.ingest_source("lib.rs", GENERIC_SRC);
   let (kg, stats) = ing.link_and_seal(&vorpal_ingest::Resolver::new());
   assert!(stats.resolved >= 1, "r.read() should resolve: {stats:?}");
@@ -97,7 +97,7 @@ fn generic_impl_methods_share_the_types_identity() {
 
 #[test]
 fn extracts_a_real_rust_file_into_the_kg() {
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   ing.ingest_source("lib.rs", RUST_SRC);
   let kg = ing.seal();
 

@@ -62,7 +62,7 @@ fn assert_identical_to_batch(budget: u64, tag: &str) {
   let by_path: HashMap<String, FileProduct> = products.iter().cloned().collect();
   let entries = entries_for(&files);
 
-  let (writer, references, stats) = stream_apply(itn(), &entries, budget, |entry, _scratch| {
+  let (writer, references, stats) = stream_apply(itn(), None, &entries, budget, |entry, _scratch| {
     Ok(StreamWork::Parsed(
       entry.path.clone(),
       by_path[&entry.path].clone(),
@@ -78,7 +78,7 @@ fn assert_identical_to_batch(budget: u64, tag: &str) {
   );
   let (streamed_kg, streamed_stats) = link_writer(itn(), writer, references, &Resolver::new());
 
-  let (writer, references) = apply_products_sharded(itn(), products);
+  let (writer, references) = apply_products_sharded(itn(), None, products);
   let (batch_kg, batch_stats) = link_writer(itn(), writer, references, &Resolver::new());
 
   assert_eq!(streamed_stats, batch_stats, "{tag}");
@@ -117,7 +117,7 @@ fn skips_advance_order_without_perturbing_the_rest() {
   let entries = entries_for(&files);
 
   // Stream: every third file is skipped (unreadable/unsupported in real runs).
-  let (writer, references, stats) = stream_apply(itn(), &entries, 64 * 1024, |entry, _| {
+  let (writer, references, stats) = stream_apply(itn(), None, &entries, 64 * 1024, |entry, _| {
     let index: usize = entry.path[8..11].parse().unwrap();
     if index % 3 == 0 {
       return Ok(StreamWork::Skipped);
@@ -138,7 +138,7 @@ fn skips_advance_order_without_perturbing_the_rest() {
     .filter(|(i, _)| i % 3 != 0)
     .map(|(_, product)| product)
     .collect();
-  let (writer, references) = apply_products_sharded(itn(), kept);
+  let (writer, references) = apply_products_sharded(itn(), None, kept);
   let (batch_kg, batch_stats) = link_writer(itn(), writer, references, &Resolver::new());
 
   assert_eq!(streamed_stats, batch_stats);
@@ -152,7 +152,7 @@ fn first_error_aborts_the_stream_without_hanging() {
   let entries = entries_for(&files);
   let attempts = AtomicU64::new(0);
 
-  let result = stream_apply(itn(), &entries, 8 * 1024, |entry, _| {
+  let result = stream_apply(itn(), None, &entries, 8 * 1024, |entry, _| {
     let n = attempts.fetch_add(1, Ordering::Relaxed);
     if n == 57 {
       return Err(io::Error::other("injected cache-write failure"));
@@ -186,8 +186,8 @@ fn spilled_references_are_byte_identical_to_the_ram_path() {
   // Exercise the disk-streamed heap too: the merged writer's strings must round-trip
   // identically through write-through + map-back.
   let heap_stream = base.join("strings.heap.tmp");
-  let (writer, spill, stats, _arg_spill) = stream_apply_spilled(
-    itn(),
+  let (writer, spill, stats, _arg_spill) = stream_apply_spilled(itn(),
+    None,
     &entries,
     64 * 1024 * 1024,
     &spill_path,
@@ -211,7 +211,7 @@ fn spilled_references_are_byte_identical_to_the_ram_path() {
     "spill is deleted once resolution has streamed it"
   );
 
-  let (writer, references, _) = stream_apply(itn(), &entries, 64 * 1024 * 1024, |entry, _scratch| {
+  let (writer, references, _) = stream_apply(itn(), None, &entries, 64 * 1024 * 1024, |entry, _scratch| {
     Ok(StreamWork::Parsed(
       entry.path.clone(),
       by_path[&entry.path].clone(),
@@ -255,7 +255,7 @@ fn encoded_stream_matches_owned_stream() {
     Ok(())
   };
   let (writer, references, stats) =
-    vorpal_ingest::stream_apply_with_fresh(itn(), &entries, 64 * 1024 * 1024, &fresh, |entry, _scratch| {
+    vorpal_ingest::stream_apply_with_fresh(itn(), None, &entries, 64 * 1024 * 1024, &fresh, |entry, _scratch| {
       let mut body = Vec::new();
       Ok(
         match extractor.extract_product_encoded(
@@ -290,7 +290,7 @@ fn encoded_stream_matches_owned_stream() {
       "{path}: fresh-sink bytes diverged from the owned encoding"
     );
   }
-  let (writer, references, _) = stream_apply(itn(), &entries, 64 * 1024 * 1024, |entry, _scratch| {
+  let (writer, references, _) = stream_apply(itn(), None, &entries, 64 * 1024 * 1024, |entry, _scratch| {
     Ok(StreamWork::Parsed(
       entry.path.clone(),
       owned_by_path[&entry.path].clone(),
