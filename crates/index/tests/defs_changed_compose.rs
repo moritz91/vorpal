@@ -189,7 +189,7 @@ fn a_duplicate_collapsed_file_composes_and_converges() {
     let view = vorpal_ingest::decode_product_view(&bytes).unwrap();
     let interner = vorpal_ingest::Interner::default();
     let mut scratch =
-      vorpal_ingest::Ingestor::new(&interner, vorpal_ingest::OutlineExtractor::new().unwrap());
+      vorpal_ingest::Ingestor::new(&interner, Some(&src.to_string_lossy()), vorpal_ingest::OutlineExtractor::new().unwrap());
     let ords = scratch
       .ingest_product_mapped(&dup_path, vorpal_ingest::decode_product(&bytes).unwrap());
     let signed: Vec<(u64, &[u8])> = view

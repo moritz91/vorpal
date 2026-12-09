@@ -502,7 +502,7 @@ mod tests {
 
   #[test]
   fn two_cliques_bridged_by_one_edge_split_and_singletons_stay_alone() {
-    let mut w = KgWriter::new();
+    let mut w = KgWriter::new(None);
     let ids: Vec<_> = (0..9)
       .map(|i| w.define(def(Box::leak(format!("n{i}").into_boxed_str()))))
       .collect();

@@ -275,10 +275,12 @@ impl OutlineExtractor {
   /// Prepare one fresh common parse per explicit group. Actual input paths must
   /// be unique across groups; every physical file must later be present in the
   /// manifest. No context snapshot authorizes persistent product/tree replay.
-  pub fn with_cpp_textual_include_contexts(mut self, groups: &[crate::CppTextualIncludeContext]) -> Result<Self, String> {
+  /// `identity_root`: the canonicalized tree root of the build, which the owners' durable ids
+  /// are relative to (as the writer's are; `None` for paths already relative).
+  pub fn with_cpp_textual_include_contexts(mut self, groups: &[crate::CppTextualIncludeContext], identity_root: Option<&str>) -> Result<Self, String> {
     if groups.is_empty() { return Ok(self); }
     #[cfg(not(feature = "builtin-parser"))]
-    { let _ = &mut self; Err("textual C++ includes require builtin-parser".into()) }
+    { let _ = (&mut self, identity_root); Err("textual C++ includes require builtin-parser".into()) }
     #[cfg(feature = "builtin-parser")]
     {
       if !self.cpp_textual_contexts.is_empty() { return Err("textual include contexts already configured".into()); }
@@ -297,7 +299,7 @@ impl OutlineExtractor {
           }
         }
         let report = self.project_include_context(&context).map_err(|err| err.to_string())?;
-        let products = crate::cpp_include_projection::physical_products(&context, report).map_err(|err| err.to_string())?;
+        let products = crate::cpp_include_projection::physical_products(&context, report, identity_root).map_err(|err| err.to_string())?;
         self.cpp_textual_contexts.push(PreparedIncludeContext { context, products });
       }
       self.check_cpp_context_freshness()?;

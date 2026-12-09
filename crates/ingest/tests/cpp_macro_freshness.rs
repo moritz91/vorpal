@@ -25,7 +25,7 @@ fn conflicting_observations_require_a_new_epoch_and_canaries_publish_no_inputs()
     cpp_macro_freshness: Some(freshness.clone()),
     ..Default::default()
   };
-  let extractor = env.extractor().unwrap();
+  let extractor = env.extractor(None).unwrap();
   freshness.begin_refresh();
   vorpal_ingest::verify_env_extraction(
     &extractor,

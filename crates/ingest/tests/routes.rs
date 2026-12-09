@@ -12,7 +12,7 @@ fn itn() -> &'static vorpal_ingest::Interner {
 }
 
 fn kg_for(files: &[(&str, &str)]) -> Kg {
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   for (path, src) in files {
     ing.ingest_source(path, src);
   }

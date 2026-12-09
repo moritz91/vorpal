@@ -61,7 +61,10 @@ use vorpal_resolve::{RefForm, RefKind};
 // 23: parse health counts MISSING tokens alongside ERROR nodes; layout unchanged.
 // Re-key products so a prior missing-only tree cannot replay as clean.
 // 24: original multi-file definition provenance and scoped physical references.
-pub const PRODUCT_FORMAT_VERSION: u32 = 24;
+// 25: durable ids (and so `owner_external`) hash the tree-relative path, not the absolute
+// one; layout unchanged. The bump moves the manifest stamp, so every tree rebuilds once and
+// no cutoff or compose mixes ids of the two spellings.
+pub const PRODUCT_FORMAT_VERSION: u32 = 25;
 
 /// Cap on recorded top-level cuts per file: a file with more direct root children than this
 /// records none (chunk-scoped parsing degrades to the whole-file parse, never to a wrong one).

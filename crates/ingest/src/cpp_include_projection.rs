@@ -143,6 +143,7 @@ fn name_range(entry: &OutlineEntry<'_>, source: &str) -> Result<Range<usize>, Co
 pub(crate) fn physical_products(
   context: &IncludeContext,
   report: ProjectionAudit,
+  identity_root: Option<&str>,
 ) -> Result<std::collections::HashMap<String, crate::FileProduct>, ContextError> {
   use std::collections::HashMap;
   use vorpal_outline::model::{OutlineItem, OutlineMember};
@@ -185,7 +186,8 @@ pub(crate) fn physical_products(
       .clone();
     let index = local_counts.entry(path.clone()).or_default();
     *index += 1;
-    let external = vorpal_kg::external_entity_id(&path, &definition.entity_path);
+    // The same durable identity the writer gives the definition (relative to the tree root).
+    let external = vorpal_kg::external_entity_id(identity_root, &path, &definition.entity_path);
     if !identities.insert(external) {
       return Err(fail("multiple original definitions require a shared durable-identity handoff"));
     }

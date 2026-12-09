@@ -44,14 +44,14 @@ fn sharded_apply_is_byte_identical_to_serial_apply() {
   assert_eq!(products.len(), 100);
 
   // Serial: the classic single-writer Ingestor path.
-  let mut serial = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut serial = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   for (path, product) in products.clone() {
     serial.ingest_product(&path, product);
   }
   let (serial_kg, serial_stats) = serial.link_and_seal(&Resolver::new());
 
   // Sharded: parallel per-shard writers, ordered absorption, same global link.
-  let (writer, references) = apply_products_sharded(itn(), products);
+  let (writer, references) = apply_products_sharded(itn(), None, products);
   let (sharded_kg, sharded_stats) = link_writer(itn(), writer, references, &Resolver::new());
 
   assert_eq!(
@@ -78,7 +78,7 @@ fn sharded_apply_is_byte_identical_to_serial_apply() {
 fn sharded_apply_handles_tiny_and_empty_inputs() {
   let extractor = OutlineExtractor::new().expect("rules compile");
 
-  let (writer, references) = apply_products_sharded(itn(), Vec::new());
+  let (writer, references) = apply_products_sharded(itn(), None, Vec::new());
   assert_eq!(writer.node_count(), 0);
   assert!(references.is_empty());
 
@@ -86,7 +86,7 @@ fn sharded_apply_handles_tiny_and_empty_inputs() {
   let product = extractor
     .extract_product("one.rs", "pub fn lone() -> i32 {\n    1\n}\n")
     .unwrap();
-  let (writer, references) = apply_products_sharded(itn(), vec![("one.rs".into(), product)]);
+  let (writer, references) = apply_products_sharded(itn(), None, vec![("one.rs".into(), product)]);
   assert_eq!(writer.node_count(), 2, "file node + fn node");
   assert!(references.is_empty());
 }

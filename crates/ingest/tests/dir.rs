@@ -24,7 +24,7 @@ fn ingests_a_directory_and_answers_callers() {
   )
   .unwrap();
 
-  let mut ing = Ingestor::new(itn(), OutlineExtractor::new().unwrap());
+  let mut ing = Ingestor::new(itn(), None, OutlineExtractor::new().unwrap());
   ing.ingest_dir(&dir).unwrap();
   assert_eq!(ing.stats().indexed, 2, "both source files indexed");
 

@@ -43,7 +43,7 @@ fn function<'a>(name: &'a str) -> OutlineItem<'a> {
 /// an earlier source's): the sealed CSC must still list a destination's sources ascending.
 #[test]
 fn sealed_incoming_adjacency_is_source_major_not_log_order() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("a.py", &[function("f0"), function("f1"), function("f2"), function("f3")]);
   // Node 0 is the File node; the functions are 1..=4.
   let (f1, f2, f3, f4) = (NodeId::new(1), NodeId::new(2), NodeId::new(3), NodeId::new(4));

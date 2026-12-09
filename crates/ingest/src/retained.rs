@@ -162,11 +162,12 @@ impl RetainedIndex {
   /// replay, paid once in the background — never on a query.
   pub fn build<'a>(
     interner: &vorpal_resolve::Interner,
+    identity_root: Option<&str>,
     store_path: &Path,
     products: impl Iterator<Item = (&'a str, &'a [u8])>,
   ) -> io::Result<Self> {
     let mut retained = Self {
-      writer: KgWriter::new(),
+      writer: KgWriter::new(identity_root),
       store: RefStore::create(store_path)?,
       files: BTreeMap::new(),
       canonical: CanonicalOrder::default(),
@@ -193,9 +194,10 @@ impl RetainedIndex {
 
   /// An empty retained state — the daemon's builder applies the generation's products one
   /// by one (pack or loose, in manifest order) through [`RetainedIndex::apply_file`].
-  pub fn empty(store_path: &Path) -> io::Result<Self> {
+  /// `identity_root`: the canonicalized tree root the external ids are relative to.
+  pub fn empty(identity_root: Option<&str>, store_path: &Path) -> io::Result<Self> {
     Ok(Self {
-      writer: KgWriter::new(),
+      writer: KgWriter::new(identity_root),
       store: RefStore::create(store_path)?,
       files: BTreeMap::new(),
       canonical: CanonicalOrder::default(),
@@ -292,12 +294,13 @@ impl RetainedIndex {
     batch: &[(&str, &[u8])],
   ) -> io::Result<()> {
     use rayon::prelude::*;
+    let identity_root = self.writer.identity_root();
     let parts: Vec<io::Result<(KgWriter, Vec<vorpal_resolve::Reference<'_>>, FlowSidecar)>> =
       batch
       .par_iter()
       .map(|(path, bytes)| {
         let view = crate::product::decode_product_view(bytes)?;
-        let mut writer = KgWriter::new();
+        let mut writer = KgWriter::new(identity_root);
         let mut references = Vec::with_capacity(view.refs.len());
         let mut flow = FlowSidecar::default();
         apply_product_view_with_args(

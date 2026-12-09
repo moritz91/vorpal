@@ -90,7 +90,7 @@ fn defines_names(kg: &Kg, id: NodeId) -> Vec<String> {
 
 #[test]
 fn assembles_nodes_and_containment_edges() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("src/parser.rs", &parser_file());
   let kg = writer.seal();
 
@@ -132,7 +132,7 @@ fn assembles_nodes_and_containment_edges() {
 
 #[test]
 fn dedups_repeated_ingest_of_the_same_file() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("a.rs", &parser_file());
   let first = writer.node_count();
   // Re-ingesting the identical file assigns no new ids (canonical dedup).
@@ -142,7 +142,7 @@ fn dedups_repeated_ingest_of_the_same_file() {
 
 #[test]
 fn keeps_files_independent() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file(
     "a.rs",
     &[item(SymbolType::Function, "f", "fn f()", true, vec![])],
@@ -165,7 +165,7 @@ fn keeps_files_independent() {
 
 #[test]
 fn transitive_containment_closure() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("src/parser.rs", &parser_file());
   let kg = writer.seal();
 
@@ -197,7 +197,7 @@ fn transitive_containment_closure() {
 
 #[test]
 fn name_queries_over_the_kg() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("src/parser.rs", &parser_file());
   let kg = writer.seal();
 
@@ -210,7 +210,7 @@ fn name_queries_over_the_kg() {
 
 #[test]
 fn persists_and_cold_opens_the_kg() {
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(None);
   writer.ingest_file("src/parser.rs", &parser_file());
   let kg = writer.seal();
   let file = find(&kg, "src/parser.rs");

@@ -4014,7 +4014,7 @@ mod tests {
 
     let interner = vorpal_resolve::Interner::default();
     time("apply (serial)", &|| {
-      let mut writer = vorpal_kg::KgWriter::new();
+      let mut writer = vorpal_kg::KgWriter::new(None);
       let mut references = Vec::new();
       for (path, product) in &products {
         crate::pipeline::apply_product(&interner, path, product.clone(), &mut writer, &mut references);
@@ -4023,12 +4023,12 @@ mod tests {
     });
     time("apply (sharded)", &|| {
       let cloned: Vec<_> = products.clone();
-      let (writer, references) = crate::apply_products_sharded(&interner, cloned);
+      let (writer, references) = crate::apply_products_sharded(&interner, None, cloned);
       writer.node_count() + references.len()
     });
     time("apply+link (sharded)", &|| {
       let cloned: Vec<_> = products.clone();
-      let (writer, references) = crate::apply_products_sharded(&interner, cloned);
+      let (writer, references) = crate::apply_products_sharded(&interner, None, cloned);
       let (kg, stats) =
         crate::link_writer(&interner, writer, references, &vorpal_resolve::Resolver::new());
       kg.node_count() + stats.resolved as usize

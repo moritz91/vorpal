@@ -54,6 +54,7 @@ fn priority_preserves_graph_bytes_skips_replay_and_starved_admission() {
     let spill = root.path().join(format!("{case}.refs"));
     let (writer, references, stats, _flows) = stream_apply_spilled_with_priority(
       &interner,
+      None,
       &entries,
       budget,
       &spill,
@@ -103,6 +104,7 @@ fn failure_in_either_lane_aborts_without_a_partial_result() {
     let spill = root.path().join(format!("failure-{fail_at}.refs"));
     let result = stream_apply_spilled_with_priority(
       &interner,
+      None,
       &entries,
       1,
       &spill,

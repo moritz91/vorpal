@@ -130,7 +130,7 @@ fn scoped_resolution_equals_scratch_for_a_defs_stable_edit() {
   // scratch ingest the compose performs.
   let layout_ords = {
     let mut scratch =
-      vorpal_ingest::Ingestor::new(&interner, OutlineExtractor::new().unwrap());
+      vorpal_ingest::Ingestor::new(&interner, Some(&tree_root), OutlineExtractor::new().unwrap());
     scratch.ingest_product_mapped(&edited_str, vorpal_ingest::decode_product(&new_bytes).unwrap())
   };
   let outcome = vorpal_ingest::scoped_resolve_file(
@@ -350,7 +350,7 @@ fn scoped_pairing_repair_equals_scratch_pair_set() {
   let fetch = |path: &str| pack.get(path).map(<[u8]>::to_vec);
   let layout_ords = {
     let mut scratch =
-      vorpal_ingest::Ingestor::new(&interner, OutlineExtractor::new().unwrap());
+      vorpal_ingest::Ingestor::new(&interner, Some(&tree_root), OutlineExtractor::new().unwrap());
     scratch.ingest_product_mapped(&target_str, vorpal_ingest::decode_product(&bytes).unwrap())
   };
   let outcome = vorpal_ingest::scoped_resolve_file(

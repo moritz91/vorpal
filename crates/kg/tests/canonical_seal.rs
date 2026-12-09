@@ -108,7 +108,7 @@ fn artifact_bytes(dir: &Path) -> Vec<(String, Vec<u8>)> {
 fn tombstone_and_append_seals_byte_identical_to_scratch() {
   // Retained writer: x, y_old, z ingested; y retracted (by omission from the blocks);
   // y_new appended at the tail.
-  let mut retained = KgWriter::new();
+  let mut retained = KgWriter::new(None);
   let bx = ingest(&mut retained, "x.py", &x_items());
   let _by_old = ingest(&mut retained, "y.py", &y_old_items());
   let bz = ingest(&mut retained, "z.py", &z_items());
@@ -128,7 +128,7 @@ fn tombstone_and_append_seals_byte_identical_to_scratch() {
   let (live, _lut) = retained.seal_canonical(&blocks, resolution_from);
 
   // Scratch writer over the same live set, same logical resolution edge.
-  let mut scratch = KgWriter::new();
+  let mut scratch = KgWriter::new(None);
   let sx = ingest(&mut scratch, "x.py", &x_items());
   let sy = ingest(&mut scratch, "y.py", &y_new_items());
   let _sz = ingest(&mut scratch, "z.py", &z_items());
@@ -162,7 +162,7 @@ fn tombstone_and_append_seals_byte_identical_to_scratch() {
 
 #[test]
 fn seal_canonical_of_untouched_writer_matches_plain_seal() {
-  let mut a = KgWriter::new();
+  let mut a = KgWriter::new(None);
   let ba = [
     ingest(&mut a, "x.py", &x_items()),
     ingest(&mut a, "y.py", &y_new_items()),
@@ -171,7 +171,7 @@ fn seal_canonical_of_untouched_writer_matches_plain_seal() {
   let watermark = a.edges_len();
   let (live, _lut) = a.seal_canonical(&ba, watermark);
 
-  let mut b = KgWriter::new();
+  let mut b = KgWriter::new(None);
   ingest(&mut b, "x.py", &x_items());
   ingest(&mut b, "y.py", &y_new_items());
   ingest(&mut b, "z.py", &z_items());

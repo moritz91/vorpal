@@ -578,7 +578,10 @@ fn build_index_inner(
   // Embedded hosts get bounded memory with no reclaim call at all.
   let interner = vorpal_ingest::Interner::default();
   vorpal_kg::phase_stamp("build: enter");
-  let extractor = env.extractor()?;
+  // Durable ids hash paths relative to this root, so the same tree has the same ids wherever
+  // it is mounted (vorpal_kg::identity's spelling law); `tree_root` below is the same string.
+  let identity_root: String = src.to_string_lossy().into_owned();
+  let extractor = env.extractor(Some(&identity_root))?;
   // Computed once, up front: reported on every exit path (fast-path reuse included) so an
   // unverified dynamic language is never silently trusted.
   let unverified_langs = env.unverified_langs(&extractor);
@@ -963,6 +966,7 @@ fn build_index_inner(
   );
   let stream_result = stream_apply_spilled_with_priority(
     &interner,
+    Some(&identity_root),
     stream_entries,
     stream_budget_bytes(),
     &spill_path,

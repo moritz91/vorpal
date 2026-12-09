@@ -54,7 +54,7 @@ fn find(kg: &vorpal_ingest::Kg, name: &str) -> NodeId {
 
 #[test]
 fn resolves_and_links_cross_file_calls_into_the_graph() {
-  let mut ing = Ingestor::new(itn(), DefRefStub);
+  let mut ing = Ingestor::new(itn(), None, DefRefStub);
   ing.ingest_source("b.rs", "target"); // exported fn `target`
   ing.ingest_source("a.rs", "caller->target"); // `caller` references `target`
   assert_eq!(ing.pending_references(), 1);
@@ -79,7 +79,7 @@ fn resolves_and_links_cross_file_calls_into_the_graph() {
 
 #[test]
 fn unresolved_reference_produces_no_edge() {
-  let mut ing = Ingestor::new(itn(), DefRefStub);
+  let mut ing = Ingestor::new(itn(), None, DefRefStub);
   ing.ingest_source("a.rs", "caller->missing"); // `missing` is defined nowhere
   let (kg, stats) = ing.link_and_seal(&Resolver::new());
 

@@ -54,11 +54,13 @@ pub struct Ingestor<'i, E: FileExtractor> {
 }
 
 impl<'i, E: FileExtractor> Ingestor<'i, E> {
-  pub fn new(interner: &'i vorpal_resolve::Interner, extractor: E) -> Self {
+  /// `identity_root`: the canonicalized tree root the external ids are relative to
+  /// ([`vorpal_kg::external_entity_id`]); `None` for sources whose paths are already relative.
+  pub fn new(interner: &'i vorpal_resolve::Interner, identity_root: Option<&str>, extractor: E) -> Self {
     Self {
       interner,
       extractor,
-      writer: KgWriter::new(),
+      writer: KgWriter::new(identity_root),
       references: Vec::new(),
       seen: HashMap::new(),
       stats: IngestStats::default(),
@@ -1420,6 +1422,7 @@ const SHARD_CAP_FILES: usize = 64;
 /// global [`link_writer`] pass, which sees the merged table.
 pub fn apply_products_sharded<'i>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   products: Vec<(String, crate::FileProduct)>,
 ) -> (KgWriter, Vec<Reference<'i>>) {
   use rayon::prelude::*;
@@ -1432,7 +1435,7 @@ pub fn apply_products_sharded<'i>(
     .max(MIN_FILES_PER_SHARD);
 
   if products.len() <= shard_size {
-    let mut writer = KgWriter::new();
+    let mut writer = KgWriter::new(identity_root);
     let mut references = Vec::new();
     for (path, product) in products {
       apply_product(interner, &path, product, &mut writer, &mut references);
@@ -1444,7 +1447,7 @@ pub fn apply_products_sharded<'i>(
     .into_par_iter()
     .chunks(shard_size)
     .map(|shard| {
-      let mut writer = KgWriter::new();
+      let mut writer = KgWriter::new(identity_root);
       let mut references = Vec::new();
       for (path, product) in shard {
         apply_product(interner, &path, product, &mut writer, &mut references);
@@ -1453,7 +1456,7 @@ pub fn apply_products_sharded<'i>(
     })
     .collect();
 
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(identity_root);
   let mut references = Vec::new();
   for (shard_writer, shard_references) in shards {
     let id_base = writer.absorb(&mut { shard_writer });
@@ -1951,7 +1954,7 @@ mod sharded_table_tests {
     }
     // A writer big enough to force multiple shards (> MIN_DEFS_PER_SHARD definitions), with
     // files, items, members (owners), imports, duplicate names, and privates.
-    let mut writer = KgWriter::new();
+    let mut writer = KgWriter::new(None);
     for i in 0..800usize {
       let path = format!("src/file_{i:03}.rs");
       let file_id = writer.define(NodeDef {
@@ -2252,6 +2255,7 @@ impl<T> WorkReceiver<T> {
 /// produced.
 pub fn stream_apply<'i, F>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   entries: &[crate::FileStat],
   budget_bytes: u64,
   work: F,
@@ -2265,6 +2269,7 @@ where
   let mut flow = FlowSidecar::default();
   let (writer, stats) = stream_apply_impl(
     interner,
+    identity_root,
     entries,
     budget_bytes,
     work,
@@ -2282,6 +2287,7 @@ where
 /// the sink directly.
 pub fn stream_apply_with_fresh<'i, F>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   entries: &[crate::FileStat],
   budget_bytes: u64,
   fresh: &(dyn Fn(String, Vec<u8>) -> io::Result<()> + Sync),
@@ -2294,6 +2300,7 @@ where
   let mut flow = FlowSidecar::default();
   let (writer, stats) = stream_apply_impl(
     interner,
+    identity_root,
     entries,
     budget_bytes,
     work,
@@ -2313,6 +2320,7 @@ where
 #[allow(clippy::too_many_arguments)] // the one spilled stream entry: spill paths + pack + fresh sink are all load-bearing
 pub fn stream_apply_spilled<'i, F>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   entries: &[crate::FileStat],
   budget_bytes: u64,
   spill_path: &std::path::Path,
@@ -2330,7 +2338,7 @@ where
   F: Fn(&crate::FileStat, &mut ExtractScratch) -> io::Result<StreamWork> + Sync,
 {
   stream_apply_spilled_with_priority(
-    interner, entries, budget_bytes, spill_path, heap_stream_path, pack, fresh, None, work,
+    interner, identity_root, entries, budget_bytes, spill_path, heap_stream_path, pack, fresh, None, work,
   )
 }
 
@@ -2341,6 +2349,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub fn stream_apply_spilled_with_priority<'i, F>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   entries: &[crate::FileStat],
   budget_bytes: u64,
   spill_path: &std::path::Path,
@@ -2367,6 +2376,7 @@ where
   let mut req_writer = ReqSpillWriter::create(&reqs_path)?;
   let (writer, stats) = stream_apply_impl(
     interner,
+    identity_root,
     entries,
     budget_bytes,
     work,
@@ -2407,6 +2417,7 @@ pub struct FlowSpill {
 #[allow(clippy::too_many_arguments)] // the shared stream body behind the three public entries
 fn stream_apply_impl<'i, F>(
   interner: &'i vorpal_resolve::Interner,
+  identity_root: Option<&str>,
   entries: &[crate::FileStat],
   budget_bytes: u64,
   work: F,
@@ -2447,7 +2458,7 @@ where
   // Small trees: one thread, one writer, zero fan-out — the same output by definition.
   if entries.len() <= shard_size {
     let mut scratch = ExtractScratch::default();
-    let mut writer = KgWriter::new();
+    let mut writer = KgWriter::new(identity_root);
     let mut references = Vec::new();
     let mut flow = FlowSidecar::default();
     let (mut parsed, mut replayed) = (0u64, 0u64);
@@ -2535,7 +2546,7 @@ where
   let (husk_tx, husk_rx) = crossbeam_channel::bounded::<KgWriter>(threads * 2);
 
   let total_sequences = entries.len();
-  let mut writer = KgWriter::new();
+  let mut writer = KgWriter::new(identity_root);
   if let Some(path) = heap_stream_path {
     // The merged heap writes through to disk as shards absorb (~140 MB at kernel scale that
     // never touches anonymous memory); the link pass reads it back through a zero-copy map.
@@ -2562,7 +2573,7 @@ where
             (committer_index..num_shards).step_by(committers).collect();
           let mut writers: HashMap<usize, (KgWriter, Vec<Reference>, FlowSidecar)> = owned_shards
             .iter()
-            .map(|&shard| (shard, (KgWriter::new(), Vec::new(), FlowSidecar::default())))
+            .map(|&shard| (shard, (KgWriter::new(identity_root), Vec::new(), FlowSidecar::default())))
             .collect();
           let mut pending: HashMap<usize, std::collections::BTreeMap<usize, Slot>> = owned_shards
             .iter()
@@ -2681,7 +2692,7 @@ where
                              parsed_flag: bool,
                              sizes: (usize, usize, usize)| {
               let (nodes, heap_bytes, refs) = sizes;
-              let mut file_writer = husk_rx.try_recv().unwrap_or_default();
+              let mut file_writer = husk_rx.try_recv().unwrap_or_else(|_| KgWriter::new(identity_root));
               file_writer.reserve(nodes, heap_bytes);
               let mut file_references: Vec<Reference<'i>> = Vec::with_capacity(refs);
               let mut file_flow = FlowSidecar::default();
