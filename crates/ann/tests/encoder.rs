@@ -460,7 +460,8 @@ fn gpu_path_reproducibility_is_stated() {
 }
 
 /// The ladder names its rung: the record label is the device-qualified GPU
-/// label when a GPU was chosen, else the CPU rung with the refusal stated.
+/// label when a GPU was chosen, the CUDA rung's label when only CUDA was, else the
+/// CPU rung with the refusal stated.
 #[test]
 fn doc_side_rung_names_its_device() {
   use vorpal_ann::encoder::GemmPath;
@@ -476,6 +477,13 @@ fn doc_side_rung_names_its_device() {
       assert!(label.starts_with("wgpu-"), "GPU rung label {label:?}");
       assert!(matches!(rung.path(), GemmPath::Gpu(_)));
       assert!(gpu.resident_bytes() > 0, "weights must be resident");
+    }
+    None if rung.cuda().is_some() => {
+      // No wgpu adapter, CUDA loadable (SEMANTIC_ENGINE D1): the CUDA rung, labelled by
+      // itself (or retired to the CPU rung with its fault stated).
+      assert!(label.starts_with("cuda-"), "CUDA rung label {label:?}");
+      assert!(rung.refusal().is_some(), "the wgpu refusal stays stated beside the CUDA rung");
+      assert!(matches!(rung.path(), GemmPath::Cuda(_) | GemmPath::Throughput));
     }
     None => {
       assert!(label.starts_with(GemmPath::Throughput.label()), "CPU rung label {label:?}");
