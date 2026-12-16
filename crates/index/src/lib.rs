@@ -24,6 +24,7 @@ pub mod autowarm;
 pub mod graph_predicates;
 pub mod postings;
 pub mod textpostings;
+pub mod context;
 mod vecstore;
 pub mod records;
 pub mod textsearch;
@@ -4807,6 +4808,17 @@ pub fn search_report_filtered(
   filter: &SearchFilter,
 ) -> Result<records::SearchReport, Box<dyn Error>> {
   cached_searcher(index_dir)?.report(query, k, filter)
+}
+
+/// The budgeted context pack for `task` (`context.rs`) from the cached searcher of
+/// `index_dir` — the library entry Loom's context tool and Vorpal's MCP `context` share.
+pub fn context_pack(
+  index_dir: &Path,
+  task: &str,
+  budget_tokens: usize,
+  filter: &SearchFilter,
+) -> Result<context::ContextPack, Box<dyn Error>> {
+  cached_searcher(index_dir)?.context(task, budget_tokens, filter)
 }
 
 /// [`search_report_filtered`] with the semantic candidate pool served by the daemon's

@@ -439,6 +439,28 @@ or reviewed by that session.
 - **Fields with callable values are definitions** (`onScroll = () => {…}`: JavaScript
   class-body and object-literal methods, which the extractor models as fields): text tier,
   dense coverage and eval labels. Found through 3 unresolved questions of the set above.
-- **Open:** the encoder configuration's query latency (0.36 s mean) is the query
-  embedding on the CPU fixed-order path; the commit-history numbers for the encoder
-  configuration; context assembly (`context`), milestone 3's second half.
+- **Query embedding 413 → 74 ms (same bits):** the fixed-order GEMM is weight-stationary
+  and runs its eight lanes as one hardware FMA register (x86-64 AVX+FMA, runtime-detected);
+  an embedding digest is identical for the old kernel, the new one, and one thread.
+- **Context assembly (done):** `crates/index/src/context.rs` — `Searcher::context` and
+  `vorpal_index::context_pack` (the library entry for Loom's context tool); in MCP a mode
+  of `search` (`budget` in tokens), not a new tool: the brief prefers consolidation, and the
+  tool listing's 12 000-byte gate had 4 bytes of room. Anchors = planner hits (20 + one per
+  200 budget tokens); around the five strongest, callers (grade ≥ constrained), callees
+  (exact first, then least-used — specific helpers, not ubiquitous utilities), tests and
+  MinHash near-clones; signature lines first by value, then source upgrades.
+  **Evidence recall** (share of a commit's changed definitions anywhere in the pack),
+  lexical config, vs filling the same budget with ranked hits and their bodies:
+
+  | budget | Loom context / fill | vcs-lab context / fill |
+  |---|---|---|
+  | 2 000 | **0.500** / 0.250 | **0.351** / 0.169 |
+  | 4 000 | **0.518** / 0.321 | **0.355** / 0.222 |
+  | 8 000 | **0.547** / 0.401 | **0.387** / 0.305 |
+
+  At 2 000 tokens the pack holds more of the evidence than ranked bodies at 8 000.
+  Attribution (ablation `VORPAL_CONTEXT_EXPAND=off`): signature-first packing of more
+  anchors gives most of it; the graph expansion adds 0.06–0.09 on Loom, 0.01–0.02 on
+  vcs-lab. Caveat: at small budgets many items are signature lines (locating, not reading).
+- **Open:** the commit-history numbers for the encoder configuration; context with the
+  encoder; statements in the pack (milestone 6, with Loom's status).

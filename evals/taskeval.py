@@ -108,6 +108,8 @@ def run(a):
             t1 = time.time()
             cmd = [xtask, "taskeval", root, clone, tf, os.path.join(a.workdir, f"out-{cfg}.jsonl"),
                    "--revision", p[:12], "--warm", "--depth", str(a.depth)]
+            if a.context:
+                cmd += ["--context", a.context]
             if cfg == configs[0]:
                 cmd += ["--corpus-dir", os.path.join(a.workdir, "corpus")]
             log = sh(*cmd)
@@ -138,6 +140,7 @@ def metrics(ids, labels, rows_path=None, changed_files=None):
         "mrr": 0.0 if first2 is None else 1.0 / (first2 + 1),
         "recall@10": sum(1 for i in rel2 if rank.get(i, 99) < 10) / max(1, len(rel2)),
         "ndcg@10": dcg / idcg if idcg else 0.0,
+        "recall@all": sum(1 for i in rel2 if i in rank) / max(1, len(rel2)),
     }
     if changed_files is not None and rows_path is not None:
         m["file@5"] = float(any(rows_path.get(n) in changed_files for n in ids[:5]))
@@ -202,7 +205,7 @@ def score(a):
     if a.arms:
         want = a.arms.split(",")
         keys = [k for k in keys if any(re.fullmatch(re.escape(w).replace(r"\*", ".*"), k) for w in want)]
-    cols = ["hit@1", "hit@5", "hit@10", "mrr", "recall@10", "ndcg@10", "file@5"]
+    cols = ["hit@1", "hit@5", "hit@10", "mrr", "recall@10", "ndcg@10", "file@5", "recall@all"]
     print(f"labelled tasks {labelled}, unlabelled {unlabelled}")
     for split in ("all", "prose", "ident"):
         print(f"\n### {split}\n")
@@ -249,6 +252,7 @@ def main():
     r.add_argument("--depth", type=int, default=100)
     r.add_argument("--target", default=DEFAULT_TARGET)
     r.add_argument("--encoder-dir", default=None)
+    r.add_argument("--context", default=None, help="token budgets for context arms, e.g. 2000,4000,8000")
     s = sub.add_parser("score")
     s.add_argument("workdir")
     s.add_argument("--tasks", default=None)

@@ -137,6 +137,8 @@ pub struct Args {
   /// Warm the search tiers (ANN, postings, learned model, dense sidecar) first, as the
   /// daemon does after every refresh, so the arms measure the served path.
   pub warm: bool,
+  /// Token budgets for the context-assembly arms (`context@B`, `fill@B`).
+  pub context_budgets: Vec<usize>,
 }
 
 pub fn run(a: Args) -> Result<()> {
@@ -260,6 +262,31 @@ pub fn run(a: Args) -> Result<()> {
         let mut list = list;
         list.truncate(a.depth);
         arms.insert(format!("{variant}/{name}"), json!(list));
+      }
+      for &budget in &a.context_budgets {
+        let t = Instant::now();
+        let pack = searcher
+          .context(query, budget, &SearchFilter::default())
+          .map_err(|e| anyhow!("context {query:?}: {e}"))?;
+        latency.insert(format!("{variant}/context@{budget}"), json!(t.elapsed().as_micros() as u64));
+        arms.insert(
+          format!("{variant}/context@{budget}"),
+          json!(pack.items.iter().map(|i| i.node.id).collect::<Vec<_>>()),
+        );
+        // The naive alternative at the same budget: the ranking's hits in order, each
+        // with its source (same cost model as the pack: head + body bytes / 4).
+        let mut used = 0usize;
+        let mut fill = Vec::new();
+        for hit in &hits {
+          let body = (hit.node.span[1].saturating_sub(hit.node.span[0]) as usize).min(2400);
+          let cost = (hit.node.signature.len() + hit.node.path.len() + 40 + body).div_ceil(4);
+          if used + cost > budget {
+            break;
+          }
+          used += cost;
+          fill.push(hit.node.id);
+        }
+        arms.insert(format!("{variant}/fill@{budget}"), json!(fill));
       }
     }
     let line = json!({

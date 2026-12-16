@@ -56,7 +56,7 @@ fn get_task() -> Result<Task> {
   }
   if arg == "taskeval" {
     let usage = "usage: cargo xtask taskeval <index-dir> <tree-root> <tasks.json> <out.jsonl> \
-                 --revision <id> [--corpus-dir <dir>] [--depth <n>] [--warm]";
+                 --revision <id> [--corpus-dir <dir>] [--depth <n>] [--warm] [--context <b1,b2,..>]";
     let rest: Vec<String> = args().skip(6).collect();
     let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1).cloned());
     return Ok(Task::RetrievalEval(taskeval::Args {
@@ -67,6 +67,10 @@ fn get_task() -> Result<Task> {
       corpus_dir: flag("--corpus-dir").map(Into::into),
       revision: flag("--revision").context(usage)?,
       warm: rest.iter().any(|a| a == "--warm"),
+      context_budgets: flag("--context")
+        .map(|v| v.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>())
+        .transpose()?
+        .unwrap_or_default(),
       depth: flag("--depth").map(|d| d.parse()).transpose()?.unwrap_or(100),
     }));
   }
