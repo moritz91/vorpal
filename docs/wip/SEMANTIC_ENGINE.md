@@ -508,3 +508,33 @@ or reviewed by that session.
 - **Open:** the power-cut test; garbage collection of the vector store (it only grows, by
   about 3.1 KB per new definition text: 116 revisions of this repository hold 22 549 texts,
   ~70 MB); the workspace lifecycle in Loom (milestone 7).
+
+### Milestone 5 — GPU
+
+- **Vector search, measured before integrating (D4).** `crates/ann/examples/
+  vector_backend_bench.rs` (the production int8 scan + f16 rescore, 64 cores) against
+  `evals/cuvs_bench.py` (cuVS 26.12, float16, RTX 3080 shared with the display), top 50,
+  host↔device copies included. 33 139 real CodeRankEmbed rows; the larger sets repeat
+  them with small noise, which clusters near-duplicates and is hard on CAGRA, so its
+  recall there is indicative only.
+
+  | rows | backend | one query p50 | 64 at once | recall@10 | build |
+  |---|---|---|---|---|---|
+  | 25 k | CPU (today) | 1.6 ms | 7.9 ms | 1.000 | — |
+  | | cuVS brute force | 0.5 ms | 1.3 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.5 ms | 3.2 ms | 0.997 | 1.6 s |
+  | 250 k | CPU | 9.4 ms | 226 ms | 1.000 | — |
+  | | cuVS brute force | 1.0 ms | 4.2 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.4 ms | 3.1 ms | 0.908 | 3.1 s |
+  | 1 M | CPU | 19.9 ms | 837 ms | 1.000 | — |
+  | | cuVS brute force | 3.3 ms | 13.5 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.4 ms | 3.1 ms | 0.549 | 9.7 s |
+
+  **Reading.** At project size (3–25 k rows) the scan is 1–2 ms of a semantic query whose
+  embedding takes 74 ms on the CPU: a GPU scan would save about 1 % end to end. The GPU
+  wins clearly from a few hundred thousand rows with many queries in flight, and there
+  exact brute force is the better backend: full recall, no build, cheap to refresh after
+  an edit. CAGRA pays only near a million rows under high concurrency, and would need its
+  search parameters tuned for recall on real data first. The GPU's leverage at today's
+  sizes is the ENCODER (query embedding and fills), i.e. the device-resident forward left
+  open under D1.
