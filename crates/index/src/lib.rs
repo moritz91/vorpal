@@ -3954,7 +3954,13 @@ fn build_warm_root(index_root: &Path) -> io::Result<Option<WarmRoot>> {
 /// fresh sidecar exists and its per-corpus gate enabled it; when it fuses
 /// without BM25, an EMPTY fourth list holds BM25's position (an empty list adds
 /// no RRF mass), so ranks stay positional against this table.
-const SEARCH_CHANNELS: [&str; 6] = ["name", "vector", "graph", "bm25", "dense", "body"];
+const SEARCH_CHANNELS: [&str; 7] = ["name", "vector", "graph", "bm25", "dense", "body", "text"];
+/// The `bm25text` list's position in [`SEARCH_CHANNELS`] (the planner's lexical half).
+const TEXT_LIST: usize = 6;
+/// The planner's score fusion (SEMANTIC_ENGINE §3–§4.4): cosine + this weight × the
+/// definition-text BM25 score normalised by the query's best. Fixed BEFORE measuring
+/// (milestone 1's offline `hyb-score` arm), not tuned on the evaluation tasks.
+const HYBRID_TEXT_WEIGHT: f32 = 0.3;
 /// The body list's position in [`SEARCH_CHANNELS`]: definitions whose bodies hold every
 /// query word, from the text tier — present only when no definition NAME carried a word
 /// (the name and BM25 lists both came back empty), so every query with name evidence fuses
@@ -5900,6 +5906,10 @@ impl Searcher {
       None,
       dense_query.as_deref(),
     )?;
+    if let Some(planned) = self.planned(query, k, filter, &channels, dense_query.as_deref())? {
+      vorpal_kg::phase_stamp("search: planned");
+      return Ok(planned);
+    }
     let lists = self.fused_lists(channels, dense_query.is_some(), k);
     vorpal_kg::phase_stamp("search: lists ready");
     let fused = self.fuse(&lists, k);
@@ -5916,6 +5926,168 @@ impl Searcher {
       Some(text) => text.ranked(query, pool, |_| true),
       None => Vec::new(),
     }
+  }
+
+  /// The query planner (SEMANTIC_ENGINE §4.4, milestone 3): what a ranking is made of,
+  /// decided per query from what the tiers can say.
+  ///
+  /// 1. **Exact names first.** Name-channel hits whose name IS the query (string-equal
+  ///    ignoring case, or the same token set) are pinned on top — the short-query
+  ///    supremacy the name channel always had — ordered among themselves by their fused
+  ///    evidence (a struct and the fields named after it share the exact name).
+  /// 2. **Descriptive evidence by score.** The definition-text BM25 list (`bm25text`) and
+  ///    the dense sidecar's cosine list fuse by SCORE, `cos + HYBRID_TEXT_WEIGHT ·
+  ///    bm25/max` (a candidate the dense list did not reach takes that list's lowest
+  ///    cosine; without a sidecar the text score alone orders); a name holding every
+  ///    query word adds `HYBRID_TEXT_WEIGHT` — the weight of the best text hit. Milestone 1 measured rank
+  ///    fusion with the older lists dragging a strong dense list down by half; score
+  ///    fusion of these two was the best or tied-best arm on every task set.
+  /// 3. **The older lists as the recall tail.** Everything the previous fusion found that
+  ///    1–2 did not place follows in its RRF order, so the planner never loses a hit.
+  ///
+  /// `None` — neither the text tier nor a dense list answered (tiers not warm, or a query
+  /// with no indexable word): the caller runs the previous fusion unchanged. The
+  /// encoder rerank does not run on planned rankings: its signal is the dense cosine
+  /// already fused here, at 1.6–1.8 s per query on CPU (§3.2). `VORPAL_SEARCH_PLANNER=off`
+  /// restores the previous ranking for comparison.
+  fn planned(
+    &self,
+    query: &str,
+    k: usize,
+    filter: &SearchFilter,
+    channels: &Channels,
+    dense_query: Option<&[f32]>,
+  ) -> Result<Option<Vec<FusedHit>>, Box<dyn Error>> {
+    if std::env::var_os("VORPAL_SEARCH_PLANNER").is_some_and(|v| v == "off") {
+      return Ok(None);
+    }
+    let kg = &self.kg;
+    let compiled = CompiledSearchFilter::compile(filter)?;
+    let admit = |id: u64| filter.is_empty() || compiled.admits(kg, id);
+    let depth = rerank_pool(k).max(4 * k).max(200);
+    let text: Vec<(u64, f32)> = match &self.text {
+      Some(tier) => tier.ranked(query, depth, |id| admit(u64::from(id))),
+      None => Vec::new(),
+    };
+    let dense: Vec<(u64, f32)> = match (dense_query, &self.dense) {
+      (Some(q), Some(sidecar)) if self.dense_enabled => sidecar.search_scored(q, depth, &|id| admit(id)),
+      _ => Vec::new(),
+    };
+    if text.is_empty() && dense.is_empty() {
+      return Ok(None);
+    }
+    // 1. Exact names.
+    let query_tokens = {
+      let mut t = vorpal_ann::tokenize(query);
+      t.sort_unstable();
+      t.dedup();
+      t
+    };
+    let folded = query.trim().to_lowercase();
+    let pinned: Vec<u64> = channels
+      .named
+      .iter()
+      .copied()
+      .filter(|&id| {
+        kg.node(NodeId::new(id)).is_some_and(|view| {
+          let mut tokens = vorpal_ann::tokenize(view.name);
+          tokens.sort_unstable();
+          tokens.dedup();
+          view.name.to_lowercase() == folded || (!tokens.is_empty() && tokens == query_tokens)
+        })
+      })
+      .collect();
+    // 2. Score fusion of text and dense.
+    let text_max = text.first().map_or(1.0, |&(_, s)| s.max(f32::MIN_POSITIVE));
+    let cos_floor = dense.last().map_or(0.0, |&(_, c)| c);
+    let mut fused: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    if dense.is_empty() {
+      for &(id, s) in &text {
+        fused.insert(id, s / text_max);
+      }
+    } else {
+      let cos: std::collections::HashMap<u64, f32> = dense.iter().copied().collect();
+      for &(id, c) in &dense {
+        fused.insert(id, c);
+      }
+      for &(id, s) in &text {
+        let base = cos.get(&id).copied().unwrap_or(cos_floor);
+        fused.insert(id, base + HYBRID_TEXT_WEIGHT * s / text_max);
+      }
+    }
+    // Name evidence: a name holding every query word (the name channel's population)
+    // weighs as much as the query's best definition-text hit — the same lexical
+    // evidence, measured on the name alone: 1.0 where the text score orders alone,
+    // HYBRID_TEXT_WEIGHT beside a dense list. Fixed by that equivalence, not tuned.
+    let (floor, best_text) = if dense.is_empty() { (0.0, 1.0) } else { (cos_floor, HYBRID_TEXT_WEIGHT) };
+    for &id in &channels.named {
+      *fused.entry(id).or_insert(floor) += best_text;
+    }
+    let mut scored: Vec<(u64, f32)> = fused.iter().map(|(&id, &s)| (id, s)).collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    // Exact names in order of their own evidence (several definitions can share the
+    // query's exact name — a struct and the fields and locals named after it).
+    let mut pinned = pinned;
+    let name_rank: std::collections::HashMap<u64, usize> =
+      channels.named.iter().enumerate().map(|(rank, &id)| (id, rank)).collect();
+    pinned.sort_by(|a, b| {
+      let (sa, sb) = (fused.get(a).copied().unwrap_or(floor), fused.get(b).copied().unwrap_or(floor));
+      sb.total_cmp(&sa).then(name_rank.get(a).cmp(&name_rank.get(b)))
+    });
+    // 3. The previous fusion as the recall tail.
+    let lists = vec![
+      channels.named.clone(),
+      channels.semantic.clone(),
+      channels.by_degree.clone(),
+      channels.bm25.clone(),
+      Vec::new(),
+      channels.body.clone(),
+    ];
+    let tail = rrf_fuse_explained(&lists, depth);
+    // Provenance: every hit's rank in every channel it appears in.
+    let position = |list: &[u64]| -> std::collections::HashMap<u64, usize> {
+      list.iter().enumerate().map(|(rank, &id)| (id, rank)).collect()
+    };
+    let dense_ids: Vec<u64> = dense.iter().map(|&(id, _)| id).collect();
+    let text_ids: Vec<u64> = text.iter().map(|&(id, _)| id).collect();
+    let maps = [
+      position(&channels.named),
+      position(&channels.semantic),
+      position(&channels.by_degree),
+      position(&channels.bm25),
+      position(&dense_ids),
+      position(&channels.body),
+      position(&text_ids),
+    ];
+    debug_assert_eq!(maps.len(), SEARCH_CHANNELS.len());
+    debug_assert_eq!(TEXT_LIST, 6);
+    let ranks_of = |id: u64| -> Vec<Option<usize>> { maps.iter().map(|m| m.get(&id).copied()).collect() };
+    let top = scored.first().map_or(1.0, |&(_, s)| s);
+    let mut out: Vec<FusedHit> = Vec::with_capacity(k);
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for (i, &id) in pinned.iter().enumerate() {
+      if out.len() < k && admit(id) && seen.insert(id) {
+        // Above every fused score, in name-channel order.
+        out.push((id, top + 1.0 - i as f32 * 1e-3, ranks_of(id)));
+      }
+    }
+    for &(id, score) in &scored {
+      if out.len() >= k {
+        break;
+      }
+      if seen.insert(id) {
+        out.push((id, score, ranks_of(id)));
+      }
+    }
+    for (id, score, _) in tail {
+      if out.len() >= k {
+        break;
+      }
+      if seen.insert(id) {
+        out.push((id, score, ranks_of(id)));
+      }
+    }
+    Ok(Some(out))
   }
 
   /// The stated reason a configured encoder is NOT active (`None` = active, or no

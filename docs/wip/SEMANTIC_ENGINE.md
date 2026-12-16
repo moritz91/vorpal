@@ -397,3 +397,35 @@ or reviewed by that session.
   same GPU. **Open:** a device-resident forward (batched attention GEMMs, NVRTC-compiled
   elementwise kernels) — deferred behind milestone 3, because the vector store already
   makes incremental fills cheap (2.7 s after a one-function edit).
+
+### Milestone 3 — hybrid retrieval
+
+- **Query planner in `Searcher::run` (done; D3 in effect for `vorpal search` and MCP
+  `search`).** Exact names pinned (ordered by their own evidence); descriptive evidence
+  fused by score — `cos + 0.3 · bm25text/max`, or the text score alone without a dense
+  list; a name holding every query word adds the weight of the best text hit; the previous
+  RRF fusion follows as the recall tail; no encoder rerank on planned rankings.
+  `VORPAL_SEARCH_PLANNER=off` restores the old ranking. New channel `text` in every hit's
+  provenance. A rank-fusion variant for the lexical case was measured and rejected
+  (knowledge concept MRR 0.179 vs 0.551; gate NDCG 0.538 vs 0.648).
+- **No-regression gate (xtask/labels/vorpal.json, 55 name-like queries), old → planner:**
+
+  | config | NDCG@10 | MRR | recall@5 | mean latency |
+  |---|---|---|---|---|
+  | lexical (default) | 0.411 → **0.648** | 0.402 → **0.623** | 0.464 → **0.673** | 2.3 → 3.9 ms |
+  | encoder (CodeRankEmbed, D2 sidecar) | 0.562 → **0.752** | 0.547 → **0.721** | 0.591 → **0.827** | 3.4 s → 0.36 s |
+
+  Per class every class holds or improves except, in the lexical config, `conjunctive`
+  recall@5 0.40 → 0.30 (its NDCG 0.257 → 0.309, MRR 0.240 → 0.350) and `exact` NDCG
+  0.990 → 0.984 (MRR and recall unchanged at 1.0) — single-query moves in classes of 5
+  and 8. Encoder `subset` MRR 0.774 → 0.702 is one query whose grade-2 label had ranked
+  first and now follows its grade-3 label (NDCG 0.777 → 0.784, recall 0.786 → 0.857).
+- **Unit suite `retrieval_eval` re-pinned** (paraphrase 0/8 → 1/22, sparse-name 0/6 →
+  2/41, conjunctive 2/66 → 2/100; all other classes unchanged). `vorpal-index` +
+  `vorpal-mcp`: 64 suites, 248 tests passed.
+- **Task-level, production `vorpal search` on the lexical default:** knowledge class
+  concept MRR 0.035 → **0.551 [0.50,0.60]**, subject 0.186 → **0.686 [0.64,0.73]**,
+  p50 3.2 ms. Commit histories: COMMIT_ROWS
+- **Open:** the encoder configuration's query latency (0.36 s mean) is the query
+  embedding on the CPU fixed-order path; the commit-history numbers for the encoder
+  configuration; context assembly (`context`), milestone 3's second half.
