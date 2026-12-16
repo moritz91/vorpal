@@ -1,6 +1,7 @@
 mod eval;
 mod schema;
 mod searcheval;
+mod taskeval;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value as JSON, from_str as parse_json, to_string_pretty};
 use std::env::args;
@@ -26,6 +27,8 @@ enum Task {
     /// (starts with `/`, i.e. tree-relative equality rather than `ends_with`).
     root: Option<String>,
   },
+  /// Task-level retrieval eval for one parent revision (see `taskeval.rs`).
+  RetrievalEval(taskeval::Args),
 }
 
 fn get_task() -> Result<Task> {
@@ -51,6 +54,22 @@ fn get_task() -> Result<Task> {
       root,
     });
   }
+  if arg == "taskeval" {
+    let usage = "usage: cargo xtask taskeval <index-dir> <tree-root> <tasks.json> <out.jsonl> \
+                 --revision <id> [--corpus-dir <dir>] [--depth <n>] [--warm]";
+    let rest: Vec<String> = args().skip(6).collect();
+    let flag = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1).cloned());
+    return Ok(Task::RetrievalEval(taskeval::Args {
+      index: args().nth(2).context(usage)?.into(),
+      root: args().nth(3).context(usage)?.into(),
+      tasks: args().nth(4).context(usage)?.into(),
+      out: args().nth(5).context(usage)?.into(),
+      corpus_dir: flag("--corpus-dir").map(Into::into),
+      revision: flag("--revision").context(usage)?,
+      warm: rest.iter().any(|a| a == "--warm"),
+      depth: flag("--depth").map(|d| d.parse()).transpose()?.unwrap_or(100),
+    }));
+  }
   if arg == "schema" {
     Ok(Task::Schema)
   } else if arg == "release-artifacts" {
@@ -75,6 +94,7 @@ fn main() -> Result<()> {
       overlap,
       root,
     } => searcheval::run(Path::new(&index), Path::new(&labels), overlap, root.as_deref().map(Path::new)),
+    Task::RetrievalEval(a) => taskeval::run(a),
   }
 }
 

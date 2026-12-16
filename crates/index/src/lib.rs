@@ -23,6 +23,7 @@ pub mod impact;
 pub mod autowarm;
 pub mod graph_predicates;
 pub mod postings;
+pub mod textpostings;
 pub mod records;
 pub mod textsearch;
 pub mod chunks;
@@ -3009,6 +3010,9 @@ fn ensure_ann(
     if !postings::postings_are_fresh(index_dir, current) {
       postings::build_postings(&kg, index_dir, current)?;
     }
+    if !textpostings::text_postings_are_fresh(index_dir, current) {
+      textpostings::build_text_postings(&kg, index_dir, current)?;
+    }
     if cancelled() {
       return Ok(WarmOutcome::Cancelled);
     }
@@ -3132,6 +3136,9 @@ fn ensure_ann(
   // name scan and stays exact.
   if !postings::postings_are_fresh(index_dir, current) {
     postings::build_postings(&kg, index_dir, current)?;
+  }
+  if !textpostings::text_postings_are_fresh(index_dir, current) {
+    textpostings::build_text_postings(&kg, index_dir, current)?;
   }
   if cancelled() {
     return Ok(WarmOutcome::Cancelled);
@@ -5119,6 +5126,10 @@ impl Searcher {
   }
 }
 
+/// Per-channel ranked lists by channel name (the task-level eval seam).
+#[cfg(feature = "bench-internals")]
+pub type NamedLists = Vec<(&'static str, Vec<u64>)>;
+
 pub struct Searcher {
   generation_dir: PathBuf,
   kg: Kg,
@@ -5179,6 +5190,9 @@ pub struct Searcher {
   /// effect (autowarm) so queries take the exact reference paths only. Set by
   /// [`Searcher::open_exact`]; never used in serving.
   exact_only: bool,
+  /// The definition-text lexical tier (`textpostings.rs`, the `bm25text` channel) —
+  /// present only when fresh for this generation; absent → the channel is left out.
+  text: Option<textpostings::TextPostings>,
 }
 
 impl Searcher {
@@ -5230,6 +5244,7 @@ impl Searcher {
       .unwrap_or(false);
     let (dense, dense_enabled, dense_eligible) =
       load_dense_sidecar(index_dir, &generation_dir, stamp, encoder.as_deref());
+    let text = textpostings::TextPostings::load(&generation_dir).filter(|t| t.stamp() == stamp);
     Ok(Searcher {
       generation_dir,
       kg,
@@ -5249,6 +5264,7 @@ impl Searcher {
       dense_enabled,
       dense_eligible,
       exact_only: false,
+      text,
     })
   }
 
@@ -5279,6 +5295,7 @@ impl Searcher {
     let (encoder, encoder_note) = open_selected_encoder(index_dir);
     let (dense, dense_enabled, dense_eligible) =
       load_dense_sidecar(index_dir, &generation_dir, stamp, encoder.as_deref());
+    let text = textpostings::TextPostings::load(&generation_dir).filter(|t| t.stamp() == stamp);
     Ok(Searcher {
       generation_dir,
       kg,
@@ -5298,6 +5315,7 @@ impl Searcher {
       dense_enabled,
       dense_eligible,
       exact_only: true,
+      text,
     })
   }
 
@@ -5415,6 +5433,33 @@ impl Searcher {
   #[cfg(feature = "bench-internals")]
   pub fn tiers(&self) -> (bool, bool) {
     (self.ann.is_some(), self.postings.get().is_some())
+  }
+
+  /// Every channel's own ranked candidate list for one query, by name (the
+  /// [`SEARCH_CHANNELS`] order), at a caller-chosen pool depth — what the task-level
+  /// eval scores as single-channel arms. BM25 is computed regardless of the
+  /// per-corpus gate, and the dense list whenever the handle has a sidecar, so an
+  /// arm can be measured even where production fusion leaves it out. Bench-only.
+  #[cfg(feature = "bench-internals")]
+  pub fn channel_lists_for_eval(&self, query: &str, pool: usize) -> Result<NamedLists, Box<dyn Error>> {
+    let dense_query = self.dense_query(query);
+    let c = self.channel_lists_with_bm25(
+      query,
+      pool,
+      &SearchFilter::default(),
+      true,
+      None,
+      dense_query.as_deref(),
+    )?;
+    Ok(vec![
+      ("name", c.named),
+      ("vector", c.semantic),
+      ("graph", c.by_degree),
+      ("bm25", c.bm25),
+      ("dense", c.dense),
+      ("body", c.body),
+      ("text", self.text_ranked(query, pool).into_iter().map(|(id, _)| id).collect()),
+    ])
   }
 
   /// The dense sidecar this handle holds — `(covered rows, channel on)` — or
@@ -5861,6 +5906,15 @@ impl Searcher {
     let out = self.rerank_with_encoder(query, fused, dense_query);
     vorpal_kg::phase_stamp("search: reranked");
     Ok(out)
+  }
+
+  /// The `bm25text` channel's scored list (definition-text BM25, `textpostings.rs`):
+  /// empty when the tier is absent or stale for this generation.
+  pub fn text_ranked(&self, query: &str, pool: usize) -> Vec<(u64, f32)> {
+    match &self.text {
+      Some(text) => text.ranked(query, pool, |_| true),
+      None => Vec::new(),
+    }
   }
 
   /// The stated reason a configured encoder is NOT active (`None` = active, or no

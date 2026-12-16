@@ -229,7 +229,9 @@ fn comment_family(path: &str) -> Option<CommentFamily> {
   Some(match extension {
     "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "rs" | "go" | "java" | "js" | "jsx"
     | "mjs" | "cjs" | "ts" | "tsx" | "kt" | "kts" | "scala" | "swift" | "cs" | "zig" | "m" | "mm"
-    | "php" | "dart" | "groovy" | "proto" | "v" | "sv" | "vue" | "svelte" | "css" | "scss" => {
+    | "php" | "dart" | "groovy" | "proto" | "v" | "sv" | "vue" | "svelte" | "css" | "scss"
+    // Script inside markup: definitions in an HTML page are JavaScript, commented with //.
+    | "html" | "htm" => {
       CommentFamily::Slash
     }
     "py" | "pyi" | "rb" | "sh" | "bash" | "zsh" | "pl" | "pm" | "yaml" | "yml" | "toml" | "cmake"
