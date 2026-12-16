@@ -383,3 +383,17 @@ or reviewed by that session.
   generation's warm takes **1 738 rows from the store and embeds 1** — 2.7 s (≈50×).
   Since the CPU throughput GEMM is not bit-stable across thread counts, the store also
   makes rebuilt sidecars reproducible: a surface's first computed vector is reused.
+- **D2 code surface, every definition (done, accepted):** `HeadDocCode` recipe under the
+  `definitions` coverage rule. Loom main: 3 281 of 3 281 definitions (was 1 739),
+  574 550 tokens. Dense channel in-engine — concept MRR **0.579 [0.53,0.63]** (was 0.559;
+  offline CodeRankEmbed 0.606 [0.56,0.66]), subject **0.834 [0.80,0.87]** (was 0.782;
+  offline 0.814). Production search still fuses it away (concept MRR 0.196, p50 1.8 s
+  with the CPU rerank): milestone 3's planner.
+- **D1 CUDA rung (done; partial speed-up, recorded):** `encoder/gemm_cuda.rs`, cuBLAS
+  loaded at run time. Parity: min cosine 1.0000000 vs FixedOrder; run-to-run bitwise.
+  Real fill (3 281 code surfaces, RTX 3080 under WSL): **138 s vs 194 s CPU (1.4×)** —
+  only the six GEMMs per layer run on the device, with a host round trip each; attention,
+  norms and the gate stay on the CPU. PyTorch runs the whole model ~10× faster on the
+  same GPU. **Open:** a device-resident forward (batched attention GEMMs, NVRTC-compiled
+  elementwise kernels) — deferred behind milestone 3, because the vector store already
+  makes incremental fills cheap (2.7 s after a one-function edit).
