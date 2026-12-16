@@ -509,3 +509,51 @@ fn batched_embeddings_equal_individual_ones_bitwise() {
     );
   }
 }
+
+/// The CUDA rung (SEMANTIC_ENGINE D1) under the doc-side parity bound: cosine ≥ 0.9999
+/// against `FixedOrder` on every battery surface, bitwise run-to-run reproducible on one
+/// handle; the speed against `Throughput` is reported. A machine without loadable CUDA
+/// skips with the rung's typed refusal.
+#[test]
+fn cuda_path_matches_fixed_order_within_cosine() {
+  use vorpal_ann::encoder::{CudaGemm, GemmPath};
+  let Some(dir) = model_dir() else {
+    eprintln!("skipped: VORPAL_CODERANK_DIR unset");
+    return;
+  };
+  let cuda = match CudaGemm::open() {
+    Ok(cuda) => cuda,
+    Err(reason) => {
+      eprintln!("skipped: CUDA rung refused: {reason}");
+      return;
+    }
+  };
+  let encoder = CodeEncoder::open(&dir).unwrap();
+  let texts = parity_battery(&dir);
+  let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
+  let fixed = encoder.embed_batch_with(&borrowed, GemmPath::FixedOrder).unwrap();
+  let device = encoder.embed_batch_with(&borrowed, GemmPath::Cuda(&cuda)).unwrap();
+  let again = encoder.embed_batch_with(&borrowed, GemmPath::Cuda(&cuda)).unwrap();
+  assert!(cuda.fault().is_none(), "CUDA rung retired during the battery: {:?}", cuda.fault());
+  assert_eq!(bits(&device), bits(&again), "CUDA path must be run-to-run reproducible on one handle");
+  let mut worst = 1.0f64;
+  for ((text, a), c) in texts.iter().zip(&fixed).zip(&device) {
+    let vs_fixed = cosine(a, c);
+    worst = worst.min(vs_fixed);
+    assert!(vs_fixed >= 0.9999, "CUDA path drifted on {text:?}: cosine {vs_fixed:.7}");
+  }
+  // Speed, reported: a fill-shaped batch (256 surfaces) on each path.
+  let batch: Vec<&str> = borrowed.iter().cycle().take(256).copied().collect();
+  let started = std::time::Instant::now();
+  encoder.embed_batch_with(&batch, GemmPath::Throughput).unwrap();
+  let cpu = started.elapsed().as_secs_f64();
+  let started = std::time::Instant::now();
+  encoder.embed_batch_with(&batch, GemmPath::Cuda(&cuda)).unwrap();
+  let gpu = started.elapsed().as_secs_f64();
+  eprintln!(
+    "CUDA path ({}) vs fixed-order: min cosine {worst:.7} over {} surfaces; 256-surface batch: {} {cpu:.2} s, cuda {gpu:.2} s",
+    cuda.label(),
+    texts.len(),
+    GemmPath::Throughput.label(),
+  );
+}

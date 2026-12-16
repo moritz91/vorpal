@@ -93,7 +93,15 @@ pub(crate) enum SurfaceRecipe {
   /// (lines up to the first blank line, or the span end) — for Python this is
   /// where the docstring lives.
   HeadDocBody,
+  /// HeadDoc + the definition's source (pre-capped at [`CODE_BYTES_CAP`] bytes, then
+  /// fitted to [`SURFACE_TOKEN_CAP`]) — the `code` representation of
+  /// SEMANTIC_ENGINE §4.1, measured best on descriptive questions (§3, D2).
+  HeadDocCode,
 }
+
+/// Source bytes a `HeadDocCode` surface reads before the token fit — bounds the
+/// tokenization work of the fit for very large definitions (a class spanning a file).
+pub(crate) const CODE_BYTES_CAP: usize = crate::textpostings::BODY_CAP;
 
 impl SurfaceRecipe {
   pub(crate) fn label(self) -> &'static str {
@@ -101,6 +109,7 @@ impl SurfaceRecipe {
       SurfaceRecipe::Head => "name signature basename",
       SurfaceRecipe::HeadDoc => "name signature basename doc",
       SurfaceRecipe::HeadDocBody => "name signature basename doc body",
+      SurfaceRecipe::HeadDocCode => "name signature basename doc code",
     }
   }
 
@@ -115,6 +124,7 @@ impl SurfaceRecipe {
       "head" => Some(SurfaceRecipe::Head),
       "doc" => Some(SurfaceRecipe::HeadDoc),
       "body" => Some(SurfaceRecipe::HeadDocBody),
+      "code" => Some(SurfaceRecipe::HeadDocCode),
       _ => None,
     }
   }
@@ -143,8 +153,10 @@ pub(crate) struct SurfacePair {
   pub rerank: SurfaceRecipe,
 }
 
+/// D2 (SEMANTIC_ENGINE §9, approved 2026-12-16): the sidecar embeds the `code`
+/// representation; the rerank keeps the head surface (its latency law, above).
 const ACTIVE_SURFACES: SurfacePair =
-  SurfacePair { sidecar: SurfaceRecipe::HeadDocBody, rerank: SurfaceRecipe::Head };
+  SurfacePair { sidecar: SurfaceRecipe::HeadDocCode, rerank: SurfaceRecipe::Head };
 
 pub(crate) fn active_surface_pair() -> SurfacePair {
   #[cfg(feature = "bench-internals")]
@@ -175,6 +187,13 @@ pub(crate) fn active_surface_pair() -> SurfacePair {
 pub(crate) enum CoverageRule {
   Referenced,
   ReferencedOrExported,
+  /// Every definition that carries its own text (`textpostings::is_text_row` — the
+  /// same rows as the `bm25text` tier), referential in-degree descending, id
+  /// ascending, so a partial fill is the most-referenced prefix. D2 (SEMANTIC_ENGINE
+  /// §9). The 2026-09-02 sweep above measured full coverage under plain RRF on
+  /// name-like labels; the planner (milestone 3) re-measures it on those labels as
+  /// the no-regression gate, and the vector store bounds the refill cost.
+  Definitions,
 }
 
 impl CoverageRule {
@@ -182,11 +201,12 @@ impl CoverageRule {
     match self {
       CoverageRule::Referenced => "referenced",
       CoverageRule::ReferencedOrExported => "referenced-or-exported",
+      CoverageRule::Definitions => "definitions",
     }
   }
 }
 
-const ACTIVE_COVERAGE: CoverageRule = CoverageRule::Referenced;
+const ACTIVE_COVERAGE: CoverageRule = CoverageRule::Definitions;
 
 pub(crate) fn active_coverage_rule() -> CoverageRule {
   #[cfg(feature = "bench-internals")]
@@ -194,6 +214,7 @@ pub(crate) fn active_coverage_rule() -> CoverageRule {
     return match value.as_str() {
       "referenced" => CoverageRule::Referenced,
       "referenced-or-exported" => CoverageRule::ReferencedOrExported,
+      "definitions" => CoverageRule::Definitions,
       _ => ACTIVE_COVERAGE,
     };
   }
@@ -395,6 +416,16 @@ impl SurfaceBuilder {
     } else {
       self.file_bytes(&path).map(|bytes| {
         let mut extra = leading_comment(bytes, start, &path);
+        if recipe == SurfaceRecipe::HeadDocCode {
+          let mut cut = end.min(start + CODE_BYTES_CAP);
+          while cut > start && std::str::from_utf8(&bytes[start..cut]).is_err() {
+            cut -= 1;
+          }
+          if !extra.is_empty() {
+            extra.push(' ');
+          }
+          extra.push_str(&String::from_utf8_lossy(&bytes[start..cut]));
+        }
         if recipe == SurfaceRecipe::HeadDocBody {
           let body = body_head(bytes, (start, end));
           if !body.is_empty() {
@@ -619,6 +650,13 @@ pub(crate) fn coverage_order(kg: &Kg, rule: CoverageRule) -> Eligible {
     .filter_map(|id| {
       let node = NodeId::new(id);
       let degree = kg.in_degree_referential(node);
+      if rule == CoverageRule::Definitions {
+        let is_row = kg.node(node).is_some_and(|view| crate::textpostings::is_text_row(view.kind));
+        if is_row && degree >= 1 {
+          referenced += 1;
+        }
+        return is_row.then_some((degree, id));
+      }
       if degree >= 1 {
         referenced += 1;
         Some((degree, id))
@@ -863,6 +901,10 @@ pub(crate) fn fill(
     match rung.path() {
       vorpal_ann::encoder::GemmPath::FixedOrder => "cpu-fixed",
       vorpal_ann::encoder::GemmPath::Throughput => "cpu-throughput",
+      vorpal_ann::encoder::GemmPath::Cuda(_) if rung.cuda().is_some_and(|cuda| cuda.fault().is_some()) => {
+        "cpu-throughput"
+      }
+      vorpal_ann::encoder::GemmPath::Cuda(_) => "cuda",
       _ if rung.gpu().is_some_and(|gpu| gpu.fault().is_some()) => "cpu-throughput",
       _ => "wgpu",
     }

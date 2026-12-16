@@ -55,6 +55,10 @@ pub enum GemmPath<'a> {
   /// parity bound as `Throughput`. A runtime fault degrades THAT call and every
   /// later one to `Throughput` with the reason recorded on the handle.
   Gpu(&'a GpuGemm),
+  /// cuBLAS SGEMM on an NVIDIA device, loaded at run time (`gemm_cuda.rs`) — the
+  /// ladder's GPU rung where no `wgpu` adapter exists (WSL), same admissibility and
+  /// parity bound; a fault degrades THAT call and every later one to `Throughput`.
+  Cuda(&'a super::gemm_cuda::CudaGemm),
   /// int8 weights (per-output-row max-abs, quantized at first use) × int8
   /// activations (per row, per GEMM), exact i32 dots (`gemm_i8`: NEON `sdot`,
   /// AVX-512-VNNI, AVX-VNNI, AVX2 `pmaddwd`, portable). Doc-side only — its
@@ -68,6 +72,7 @@ impl PartialEq for GemmPath<'_> {
     match (self, other) {
       (GemmPath::FixedOrder, GemmPath::FixedOrder) | (GemmPath::Throughput, GemmPath::Throughput) => true,
       (GemmPath::Gpu(a), GemmPath::Gpu(b)) => std::ptr::eq(*a, *b),
+      (GemmPath::Cuda(a), GemmPath::Cuda(b)) => std::ptr::eq(*a, *b),
       _ => false,
     }
   }
@@ -89,6 +94,7 @@ impl GemmPath<'_> {
       GemmPath::FixedOrder => "fixed-order",
       GemmPath::Throughput => Self::throughput_label(),
       GemmPath::Gpu(_) => "wgpu-compute",
+      GemmPath::Cuda(_) => "cuda-cublas",
       GemmPath::Int8 => super::gemm_i8::detect().label(),
     }
   }
@@ -308,6 +314,12 @@ fn gemm(
     GemmPath::Gpu(gpu) => {
       if let Err(reason) = gpu.gemm(x, dim_in, w, rows_out, rows, out) {
         gpu.retire(reason);
+        gemm_throughput(x, dim_in, w, rows_out, rows, out)?;
+      }
+    }
+    GemmPath::Cuda(cuda) => {
+      if let Err(reason) = cuda.gemm(x, dim_in, w, rows_out, rows, out) {
+        cuda.retire(reason);
         gemm_throughput(x, dim_in, w, rows_out, rows, out)?;
       }
     }
@@ -709,7 +721,7 @@ pub fn forward_batch_with(
         .mlp(&x, dim, layer.fc11, layer.fc12, layer.fc2, weights.inner, total, &mut mlp_out)
         .map_err(|reason| gpu.retire(reason))
         .is_ok(),
-      GemmPath::FixedOrder | GemmPath::Throughput | GemmPath::Int8 => false,
+      GemmPath::FixedOrder | GemmPath::Throughput | GemmPath::Cuda(_) | GemmPath::Int8 => false,
     });
     if !fused {
       clock.time(|c| &mut c.gemm, || {
@@ -732,7 +744,7 @@ pub fn forward_batch_with(
                 *y = (*y as f64 * (g / (1.0 + (-g).exp()))) as f32;
               }
             }
-            GemmPath::Throughput | GemmPath::Gpu(_) | GemmPath::Int8 => {
+            GemmPath::Throughput | GemmPath::Gpu(_) | GemmPath::Cuda(_) | GemmPath::Int8 => {
               for (y, gate) in y_row.iter_mut().zip(gate_row) {
                 let g = *gate;
                 *y *= g / (1.0 + exp_fast(-g));

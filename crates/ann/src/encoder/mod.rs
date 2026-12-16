@@ -30,6 +30,8 @@ mod forward;
 mod gemm_x86;
 mod gemm_i8;
 mod gemm_wgpu;
+mod gemm_cuda;
+pub use gemm_cuda::CudaGemm;
 mod safetensors;
 mod tokenizer;
 
@@ -59,17 +61,22 @@ pub use safetensors::{convert_safetensors_f32_to_f16, safetensors_is_f16};
 /// as the refusal reason); `=software` additionally admits software adapters.
 pub struct DocSideRung {
   gpu: Option<GpuGemm>,
+  /// The CUDA rung, opened only when no `wgpu` adapter was (SEMANTIC_ENGINE D1).
+  cuda: Option<CudaGemm>,
   refusal: Option<String>,
 }
 
 impl DocSideRung {
   fn choose(encoder: &CodeEncoder) -> DocSideRung {
     if std::env::var_os("VORPAL_ENCODER_GPU").is_some_and(|v| v == "off") {
-      return DocSideRung { gpu: None, refusal: Some("disabled by VORPAL_ENCODER_GPU=off".to_string()) };
+      return DocSideRung { gpu: None, cuda: None, refusal: Some("disabled by VORPAL_ENCODER_GPU=off".to_string()) };
     }
     match Self::open_gpu(encoder) {
-      Ok(gpu) => DocSideRung { gpu: Some(gpu), refusal: None },
-      Err(reason) => DocSideRung { gpu: None, refusal: Some(reason) },
+      Ok(gpu) => DocSideRung { gpu: Some(gpu), cuda: None, refusal: None },
+      Err(reason) => match CudaGemm::open() {
+        Ok(cuda) => DocSideRung { gpu: None, cuda: Some(cuda), refusal: Some(reason) },
+        Err(cuda_reason) => DocSideRung { gpu: None, cuda: None, refusal: Some(format!("{reason}; cuda: {cuda_reason}")) },
+      },
     }
   }
 
@@ -81,10 +88,16 @@ impl DocSideRung {
 
   /// The GEMM path the fill should run under right now.
   pub fn path(&self) -> GemmPath<'_> {
-    match &self.gpu {
-      Some(gpu) => GemmPath::Gpu(gpu),
-      None => GemmPath::Throughput,
+    match (&self.gpu, &self.cuda) {
+      (Some(gpu), _) => GemmPath::Gpu(gpu),
+      (None, Some(cuda)) if cuda.fault().is_none() => GemmPath::Cuda(cuda),
+      _ => GemmPath::Throughput,
     }
+  }
+
+  /// The CUDA handle when that rung was chosen (retired or not).
+  pub fn cuda(&self) -> Option<&CudaGemm> {
+    self.cuda.as_ref()
   }
 
   /// The GPU handle when that rung was chosen (retired or not).
@@ -102,6 +115,12 @@ impl DocSideRung {
   /// the CPU rung's label with the GPU refusal stated.
   pub fn label(&self) -> String {
     let cpu = GemmPath::Throughput.label();
+    if let (None, Some(cuda)) = (&self.gpu, &self.cuda) {
+      return match cuda.fault() {
+        Some(fault) => format!("{}→{cpu} ({fault})", cuda.label()),
+        None => cuda.label().to_string(),
+      };
+    }
     match (&self.gpu, &self.refusal) {
       (Some(gpu), _) => match gpu.fault() {
         Some(fault) => format!("{}→{cpu} ({fault})", gpu.label()),
