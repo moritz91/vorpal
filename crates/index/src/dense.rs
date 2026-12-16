@@ -651,7 +651,7 @@ pub(crate) fn coverage_order(kg: &Kg, rule: CoverageRule) -> Eligible {
       let node = NodeId::new(id);
       let degree = kg.in_degree_referential(node);
       if rule == CoverageRule::Definitions {
-        let is_row = kg.node(node).is_some_and(|view| crate::textpostings::is_text_row(view.kind));
+        let is_row = kg.node(node).is_some_and(|view| crate::textpostings::is_text_row(&view));
         if is_row && degree >= 1 {
           referenced += 1;
         }

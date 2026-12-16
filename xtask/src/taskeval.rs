@@ -158,7 +158,9 @@ pub fn run(a: Args) -> Result<()> {
   let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
   for raw in 0..kg.node_count() as u64 {
     let Some(v) = kg.node(NodeId::new(raw)) else { continue };
-    if !is_definition(v.kind) {
+    let callable_field = matches!(v.kind, SymbolKind::Field | SymbolKind::Property)
+      && (v.signature.contains("=>") || v.signature.contains("function") || v.signature.contains("lambda"));
+    if !is_definition(v.kind) && !callable_field {
       continue;
     }
     let rel = vorpal_kg::identity::tree_relative(v.path, &root_s).to_string();

@@ -169,27 +169,36 @@ pub(crate) fn row_text(view: &vorpal_kg::NodeView<'_>, root: &str, bytes: Option
 }
 
 /// Whether a node is a row of this tier: definitions that carry their own text —
-/// callables, types, constants, variables, macros, aliases, routes. Fields, properties
-/// and enum members are part of their parent's text; files, modules and packages have no
-/// span of their own; imports and type parameters say nothing about behaviour.
-pub(crate) fn is_text_row(kind: vorpal_kg::SymbolKind) -> bool {
+/// callables, types, constants, variables, macros, aliases, routes, and fields or
+/// properties whose VALUE is callable (`onScroll = () => {…}`, `x = function…`,
+/// `f = lambda …` — the methods of JavaScript class bodies and object literals, which
+/// the extractor models as fields). Plain fields, properties and enum members are part
+/// of their parent's text; files, modules and packages have no span of their own;
+/// imports and type parameters say nothing about behaviour.
+pub(crate) fn is_text_row(view: &vorpal_kg::NodeView<'_>) -> bool {
   use vorpal_kg::SymbolKind as K;
-  matches!(
-    kind,
+  match view.kind {
     K::Class
-      | K::Struct
-      | K::Interface
-      | K::Enum
-      | K::Function
-      | K::Method
-      | K::Constructor
-      | K::Variable
-      | K::Constant
-      | K::Macro
-      | K::Union
-      | K::TypeAlias
-      | K::Route
-  )
+    | K::Struct
+    | K::Interface
+    | K::Enum
+    | K::Function
+    | K::Method
+    | K::Constructor
+    | K::Variable
+    | K::Constant
+    | K::Macro
+    | K::Union
+    | K::TypeAlias
+    | K::Route => true,
+    K::Field | K::Property => is_callable_value(view.signature),
+    _ => false,
+  }
+}
+
+/// A field/property signature whose value is a function.
+pub(crate) fn is_callable_value(signature: &str) -> bool {
+  signature.contains("=>") || signature.contains("function") || signature.contains("lambda")
 }
 
 /// Build and atomically persist the tier for `kg` into `dir` (the generation directory),
@@ -205,7 +214,7 @@ pub fn build_text_postings(kg: &Kg, dir: &Path, base_stamp: u64) -> std::io::Res
   let (mut doc_count, mut length_sum) = (0u64, 0u64);
   for id in crate::semantic_row_ids(kg) {
     let Some(view) = kg.node(NodeId::new(id)) else { continue };
-    if !is_text_row(view.kind) {
+    if !is_text_row(&view) {
       continue;
     }
     let bytes = if view.span.0 < view.span.1 {

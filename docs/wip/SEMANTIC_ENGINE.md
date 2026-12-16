@@ -425,7 +425,20 @@ or reviewed by that session.
   `vorpal-mcp`: 64 suites, 248 tests passed.
 - **Task-level, production `vorpal search` on the lexical default:** knowledge class
   concept MRR 0.035 → **0.551 [0.50,0.60]**, subject 0.186 → **0.686 [0.64,0.73]**,
-  p50 3.2 ms. Commit histories: COMMIT_ROWS
+  p50 3.2 ms. old → planner, lexical default, MRR [95 % CI] and file@5 —
+  vcs-lab (n 85) 0.013 → **0.150 [0.10,0.21]**, file@5 0.26 → 0.67; Loom (n 111) 0.092 →
+  **0.229 [0.17,0.29]**, 0.37 → 0.78; Vorpal (n 113) 0.025 → **0.172 [0.12,0.23]**,
+  0.17 → 0.68.
+- **Independent concept questions** (written by the Loom knowledge-layer session for this
+  purpose, worded away from the statements' text; Loom tests/eval/knowledge-retrieval.jsonl
+  at c042356, 111 questions with a code node): old ranking MRR 0.023 [0.01,0.04];
+  planner lexical **0.200 [0.14,0.26]** (hit@5 0.26); CodeRankEmbed dense alone 0.257;
+  planner hybrid (encoder config) **0.299 [0.23,0.37]** (hit@5 0.42, file@5 0.75) — the
+  hybrid beats either half, as in milestone 1. On the next Loom revision the vector store
+  served 3 288 of 3 321 rows (33 embedded, fill 2.9 s).
+- **Fields with callable values are definitions** (`onScroll = () => {…}`: JavaScript
+  class-body and object-literal methods, which the extractor models as fields): text tier,
+  dense coverage and eval labels. Found through 3 unresolved questions of the set above.
 - **Open:** the encoder configuration's query latency (0.36 s mean) is the query
   embedding on the CPU fixed-order path; the commit-history numbers for the encoder
   configuration; context assembly (`context`), milestone 3's second half.
