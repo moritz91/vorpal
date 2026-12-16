@@ -389,14 +389,12 @@ or reviewed by that session.
   offline CodeRankEmbed 0.606 [0.56,0.66]), subject **0.834 [0.80,0.87]** (was 0.782;
   offline 0.814). Production search still fuses it away (concept MRR 0.196, p50 1.8 s
   with the CPU rerank): milestone 3's planner.
-- **D1 CUDA rung (done; partial speed-up, recorded):** `encoder/gemm_cuda.rs`, cuBLAS
+- **D1 CUDA rung, first form (superseded in milestone 5 by the device-resident forward):** cuBLAS
   loaded at run time. Parity: min cosine 1.0000000 vs FixedOrder; run-to-run bitwise.
   Real fill (3 281 code surfaces, RTX 3080 under WSL): **138 s vs 194 s CPU (1.4×)** —
   only the six GEMMs per layer run on the device, with a host round trip each; attention,
   norms and the gate stay on the CPU. PyTorch runs the whole model ~10× faster on the
-  same GPU. **Open:** a device-resident forward (batched attention GEMMs, NVRTC-compiled
-  elementwise kernels) — deferred behind milestone 3, because the vector store already
-  makes incremental fills cheap (2.7 s after a one-function edit).
+  same GPU, which is what milestone 5 closed.
 
 ### Milestone 3 — hybrid retrieval
 
@@ -538,3 +536,40 @@ or reviewed by that session.
   search parameters tuned for recall on real data first. The GPU's leverage at today's
   sizes is the ENCODER (query embedding and fills), i.e. the device-resident forward left
   open under D1.
+
+- **Decision (2026-12-16):** the encoder on the GPU first; cuVS exact (brute-force) search
+  follows once an index reaches a few hundred thousand definitions.
+- **Device-resident forward (done): `encoder/forward_cuda.rs` + `forward_cuda.cu`.** The
+  whole model runs on the device: token ids in, CLS rows out. A batch is ordered by length
+  and cut into parts of 12 288 tokens; projections and norms run over packed token rows,
+  attention as strided-batched SGEMMs over groups of similar length with the padding masked
+  in the softmax. cuBLAS does the products, seven small kernels compiled by NVRTC when the
+  device is opened do the rest. Everything is still loaded at run time (driver, runtime,
+  cuBLAS, NVRTC); a missing library, a failed allocation or a fault names its reason and
+  the batch runs on the CPU. 547 MB resident, 0.6 s to open. It replaces the GEMM-only rung.
+
+  Parity: cosine 1.0000000 against the fixed-order CPU forward on 108 texts of up to 1 700
+  characters, run-to-run bitwise on one handle (`tests/encoder.rs`). On the independent question
+  set (111 questions, Loom at c0423561) the ranking metrics of the dense channel and of the
+  final ranking are the same to three digits with CPU rows, GPU rows, and GPU queries
+  (MRR 0.299, recall@10 0.532).
+
+  | RTX 3080 shared with a display, WSL | CPU (AVX2) | first CUDA rung | whole forward |
+  |---|---|---|---|
+  | fill Loom, 3 319 new texts, 583 k tokens | 246 s (194 s on 2026-12-16) | 138 s | **11.2 s** |
+  | fill this repository, 21 710 new texts | — | — | **69.9 s** |
+  | one semantic query end to end, p50 | 397 ms | — | **54 ms** |
+  | one query's embedding | 74 ms (quiet machine) | — | **2.4 ms** |
+
+  The machine was doing other work during these runs (load 3 to 34), which costs the CPU
+  arms more; a quiet-machine run is part of milestone 8.
+- **Queries on the device are opt-in: `VORPAL_QUERY_ENCODER=device`**, for a long-lived
+  server. The default stays the fixed-order CPU forward: the same bits on every machine, and
+  no 0.6 s device open or 0.5 GB of device memory for a one-shot command.
+- **One model per process (done): `CodeEncoder::open_shared`.** Every open index used to
+  hold its own encoder, ≈ 0.5 GB of memory each and again on the device; with one index per
+  workspace (D5) that multiplies. Handles on the same model directory now share one, found
+  by path plus the files' lengths and times, so replacing a model opens the new one.
+- **Open:** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
+  should be the faster one (no host round trips), but this machine has no `wgpu` adapter to
+  measure that on.

@@ -524,20 +524,28 @@ fn batched_embeddings_equal_individual_ones_bitwise() {
 /// skips with the rung's typed refusal.
 #[test]
 fn cuda_path_matches_fixed_order_within_cosine() {
-  use vorpal_ann::encoder::{CudaGemm, GemmPath};
+  use vorpal_ann::encoder::GemmPath;
   let Some(dir) = model_dir() else {
     eprintln!("skipped: VORPAL_CODERANK_DIR unset");
     return;
   };
-  let cuda = match CudaGemm::open() {
+  let encoder = CodeEncoder::open(&dir).unwrap();
+  let opening = std::time::Instant::now();
+  let cuda = match encoder.open_cuda() {
     Ok(cuda) => cuda,
     Err(reason) => {
+      // Our own kernels not compiling is a defect, not a missing device.
+      assert!(!reason.contains("kernel compile failed"), "{reason}");
       eprintln!("skipped: CUDA rung refused: {reason}");
       return;
     }
   };
-  let encoder = CodeEncoder::open(&dir).unwrap();
-  let texts = parity_battery(&dir);
+  eprintln!("CUDA rung opened in {:.2} s", opening.elapsed().as_secs_f64());
+  // The battery plus pieces of real source up to past the fill's token cap, so attention
+  // groups mix paddings and the batch spans several parts.
+  let source = include_str!("../src/encoder/forward.rs");
+  let mut texts = parity_battery(&dir);
+  texts.extend((0..96).map(|i| source.chars().skip(i * 211).take(8 + i * 18).collect::<String>()));
   let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
   let fixed = encoder.embed_batch_with(&borrowed, GemmPath::FixedOrder).unwrap();
   let device = encoder.embed_batch_with(&borrowed, GemmPath::Cuda(&cuda)).unwrap();
@@ -550,18 +558,59 @@ fn cuda_path_matches_fixed_order_within_cosine() {
     worst = worst.min(vs_fixed);
     assert!(vs_fixed >= 0.9999, "CUDA path drifted on {text:?}: cosine {vs_fixed:.7}");
   }
-  // Speed, reported: a fill-shaped batch (256 surfaces) on each path.
-  let batch: Vec<&str> = borrowed.iter().cycle().take(256).copied().collect();
-  let started = std::time::Instant::now();
-  encoder.embed_batch_with(&batch, GemmPath::Throughput).unwrap();
-  let cpu = started.elapsed().as_secs_f64();
-  let started = std::time::Instant::now();
-  encoder.embed_batch_with(&batch, GemmPath::Cuda(&cuda)).unwrap();
-  let gpu = started.elapsed().as_secs_f64();
+  // A sequence over the rung's limit is no fault: its batch runs on the next rung.
+  let long = source.chars().take(8_000).collect::<String>();
+  assert!(encoder.sequence_len(&long) > 1_024);
+  let fallback = encoder.embed_batch_with(&[&long], GemmPath::Cuda(&cuda)).unwrap();
+  assert_eq!(bits(&fallback), bits(&encoder.embed_batch_with(&[&long], GemmPath::Throughput).unwrap()));
+  assert!(cuda.fault().is_none());
+  // Speed, reported: a fill-shaped batch and one query, each path's second run.
+  let timed = |path: GemmPath<'_>, batch: &[&str]| {
+    encoder.embed_batch_with(batch, path).unwrap();
+    let started = std::time::Instant::now();
+    encoder.embed_batch_with(batch, path).unwrap();
+    started.elapsed().as_secs_f64() * 1e3
+  };
+  let batch: Vec<&str> = borrowed.iter().rev().cycle().take(256).copied().collect();
+  let tokens: usize = batch.iter().map(|text| encoder.sequence_len(text)).sum();
+  let query = ["Represent this query for searching relevant code: where is the retry delay chosen?"];
   eprintln!(
-    "CUDA path ({}) vs fixed-order: min cosine {worst:.7} over {} surfaces; 256-surface batch: {} {cpu:.2} s, cuda {gpu:.2} s",
+    "CUDA path ({}) vs fixed-order: min cosine {worst:.7} over {} surfaces; 256 surfaces ({tokens} tokens): {} {:.0} ms, cuda {:.0} ms; one query: fixed-order {:.1} ms, cuda {:.1} ms",
     cuda.label(),
     texts.len(),
     GemmPath::Throughput.label(),
+    timed(GemmPath::Throughput, &batch),
+    timed(GemmPath::Cuda(&cuda), &batch),
+    timed(GemmPath::FixedOrder, &query),
+    timed(GemmPath::Cuda(&cuda), &query),
   );
+  // A retired rung hands every later batch to the next one.
+  cuda.retire("test".to_string());
+  let retired = encoder.embed_batch_with(&borrowed[..2], GemmPath::Cuda(&cuda)).unwrap();
+  assert_eq!(bits(&retired), bits(&encoder.embed_batch_with(&borrowed[..2], GemmPath::Throughput).unwrap()));
+}
+
+/// One handle per model directory while anyone holds it; a copy of the directory, or a
+/// changed file in it, is another model.
+#[test]
+fn a_model_directory_is_opened_once_per_process() {
+  use std::sync::Arc;
+  let Some(dir) = model_dir() else {
+    eprintln!("skipped: VORPAL_CODERANK_DIR unset");
+    return;
+  };
+  let copy = std::env::temp_dir().join(format!("vorpal-shared-encoder-{}", std::process::id()));
+  std::fs::create_dir_all(&copy).unwrap();
+  for name in ["model.safetensors", "tokenizer.json", "config.json"] {
+    std::fs::copy(dir.join(name), copy.join(name)).unwrap();
+  }
+  let first = CodeEncoder::open_shared(&copy).unwrap();
+  assert!(Arc::ptr_eq(&first, &CodeEncoder::open_shared(&copy).unwrap()));
+  assert!(!Arc::ptr_eq(&first, &CodeEncoder::open_shared(&dir).unwrap()));
+  let config = std::fs::read_to_string(copy.join("config.json")).unwrap();
+  std::fs::write(copy.join("config.json"), format!("{config}\n")).unwrap();
+  let changed = CodeEncoder::open_shared(&copy).unwrap();
+  assert!(!Arc::ptr_eq(&first, &changed), "a changed model is opened anew");
+  assert_ne!(first.model_identity(), changed.model_identity());
+  std::fs::remove_dir_all(&copy).unwrap();
 }

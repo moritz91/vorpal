@@ -904,7 +904,7 @@ pub(crate) fn fill(
       vorpal_ann::encoder::GemmPath::Cuda(_) if rung.cuda().is_some_and(|cuda| cuda.fault().is_some()) => {
         "cpu-throughput"
       }
-      vorpal_ann::encoder::GemmPath::Cuda(_) => "cuda",
+      vorpal_ann::encoder::GemmPath::Cuda(_) => "cuda-forward",
       _ if rung.gpu().is_some_and(|gpu| gpu.fault().is_some()) => "cpu-throughput",
       _ => "wgpu",
     }

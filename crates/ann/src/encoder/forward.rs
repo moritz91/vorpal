@@ -55,10 +55,11 @@ pub enum GemmPath<'a> {
   /// parity bound as `Throughput`. A runtime fault degrades THAT call and every
   /// later one to `Throughput` with the reason recorded on the handle.
   Gpu(&'a GpuGemm),
-  /// cuBLAS SGEMM on an NVIDIA device, loaded at run time (`gemm_cuda.rs`) — the
-  /// ladder's GPU rung where no `wgpu` adapter exists (WSL), same admissibility and
-  /// parity bound; a fault degrades THAT call and every later one to `Throughput`.
-  Cuda(&'a super::gemm_cuda::CudaGemm),
+  /// The whole forward on an NVIDIA device, its libraries loaded at run time
+  /// (`forward_cuda.rs`) — same admissibility and parity bound. A fault degrades THAT
+  /// batch and every later one to `Throughput`; so does, for that batch alone, a
+  /// sequence longer than the rung takes.
+  Cuda(&'a super::forward_cuda::CudaEncoder),
   /// int8 weights (per-output-row max-abs, quantized at first use) × int8
   /// activations (per row, per GEMM), exact i32 dots (`gemm_i8`: NEON `sdot`,
   /// AVX-512-VNNI, AVX-VNNI, AVX2 `pmaddwd`, portable). Doc-side only — its
@@ -94,7 +95,7 @@ impl GemmPath<'_> {
       GemmPath::FixedOrder => "fixed-order",
       GemmPath::Throughput => Self::throughput_label(),
       GemmPath::Gpu(_) => "wgpu-compute",
-      GemmPath::Cuda(_) => "cuda-cublas",
+      GemmPath::Cuda(_) => "cuda-forward",
       GemmPath::Int8 => super::gemm_i8::detect().label(),
     }
   }
@@ -307,19 +308,14 @@ fn gemm(
   }
   match path {
     GemmPath::FixedOrder => gemm_fixed_order(x, dim_in, w, rows_out, out),
-    GemmPath::Throughput => gemm_throughput(x, dim_in, w, rows_out, rows, out)?,
+    // `Cuda` never reaches a single GEMM: its forward is whole (`forward_batch_with`).
+    GemmPath::Throughput | GemmPath::Cuda(_) => gemm_throughput(x, dim_in, w, rows_out, rows, out)?,
     // The ladder's runtime step: a GPU fault retires the rung (stated reason on
     // the handle, surfaced by the sidecar record) and this GEMM — plus every
     // later one — runs on the next rung. The fill never fails because of the GPU.
     GemmPath::Gpu(gpu) => {
       if let Err(reason) = gpu.gemm(x, dim_in, w, rows_out, rows, out) {
         gpu.retire(reason);
-        gemm_throughput(x, dim_in, w, rows_out, rows, out)?;
-      }
-    }
-    GemmPath::Cuda(cuda) => {
-      if let Err(reason) = cuda.gemm(x, dim_in, w, rows_out, rows, out) {
-        cuda.retire(reason);
         gemm_throughput(x, dim_in, w, rows_out, rows, out)?;
       }
     }
@@ -602,6 +598,24 @@ pub fn forward_batch_with(
     offsets.push(offsets[offsets.len() - 1] + ids.len());
   }
   let total = offsets[offsets.len() - 1];
+  // The CUDA rung runs the whole batch on the device; what it cannot take (or faults on)
+  // runs on the next rung from here on.
+  let path = match path {
+    GemmPath::Cuda(cuda) => {
+      if cuda.takes(longest) {
+        let mut clock = StageClock::new();
+        match clock.time(|c| &mut c.gemm, || cuda.forward(sequences)) {
+          Ok(rows) => {
+            clock.report(path, total);
+            return Ok(rows);
+          }
+          Err(reason) => cuda.retire(reason),
+        }
+      }
+      GemmPath::Throughput
+    }
+    other => other,
+  };
   // Per global row: (sequence start, sequence end) — attention's block bounds.
   let mut bounds = vec![(0u32, 0u32); total];
   for window in offsets.windows(2) {

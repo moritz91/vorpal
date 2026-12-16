@@ -30,13 +30,14 @@ mod forward;
 mod gemm_x86;
 mod gemm_i8;
 mod gemm_wgpu;
-mod gemm_cuda;
-pub use gemm_cuda::CudaGemm;
+mod forward_cuda;
+pub use forward_cuda::CudaEncoder;
 mod safetensors;
 mod tokenizer;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use forward::{LayerWeights, ModelWeights};
 use gemm_i8::Int8Layer;
@@ -62,7 +63,7 @@ pub use safetensors::{convert_safetensors_f32_to_f16, safetensors_is_f16};
 pub struct DocSideRung {
   gpu: Option<GpuGemm>,
   /// The CUDA rung, opened only when no `wgpu` adapter was (SEMANTIC_ENGINE D1).
-  cuda: Option<CudaGemm>,
+  cuda: Option<CudaEncoder>,
   refusal: Option<String>,
 }
 
@@ -73,7 +74,7 @@ impl DocSideRung {
     }
     match Self::open_gpu(encoder) {
       Ok(gpu) => DocSideRung { gpu: Some(gpu), cuda: None, refusal: None },
-      Err(reason) => match CudaGemm::open() {
+      Err(reason) => match encoder.open_cuda() {
         Ok(cuda) => DocSideRung { gpu: None, cuda: Some(cuda), refusal: Some(reason) },
         Err(cuda_reason) => DocSideRung { gpu: None, cuda: None, refusal: Some(format!("{reason}; cuda: {cuda_reason}")) },
       },
@@ -96,7 +97,7 @@ impl DocSideRung {
   }
 
   /// The CUDA handle when that rung was chosen (retired or not).
-  pub fn cuda(&self) -> Option<&CudaGemm> {
+  pub fn cuda(&self) -> Option<&CudaEncoder> {
     self.cuda.as_ref()
   }
 
@@ -161,7 +162,35 @@ pub struct CodeEncoder {
   int8: OnceLock<Result<Vec<Int8Layer>, String>>,
 }
 
+/// What [`CodeEncoder::open_shared`] matches on: the directory and, for each of its three
+/// files, length and modification time.
+type OpenKey = (PathBuf, [(u64, Option<std::time::SystemTime>); 3]);
+
 impl CodeEncoder {
+  /// [`Self::open`], sharing one handle per model directory across the process while
+  /// anyone holds it: the weights are ≈ 0.5 GB in memory, and again on the device once a
+  /// rung is open, and a server keeps one index open per workspace. Replacing the files
+  /// makes the next call open the new ones.
+  pub fn open_shared(model_dir: &Path) -> Result<Arc<CodeEncoder>, String> {
+    static OPEN: Mutex<Option<HashMap<OpenKey, Weak<CodeEncoder>>>> = Mutex::new(None);
+    let dir = model_dir.canonicalize().map_err(|e| format!("{}: {e}", model_dir.display()))?;
+    let stat = |name: &str| {
+      std::fs::metadata(dir.join(name)).map_or((0, None), |meta| (meta.len(), meta.modified().ok()))
+    };
+    let files = [stat("model.safetensors"), stat("tokenizer.json"), stat("config.json")];
+    let key = (dir, files);
+    // Held while opening: a second caller for the same model waits for the first's handle.
+    let mut guard = OPEN.lock().map_err(|_| "encoder: poisoned registry".to_string())?;
+    let open = guard.get_or_insert_default();
+    if let Some(encoder) = open.get(&key).and_then(Weak::upgrade) {
+      return Ok(encoder);
+    }
+    let encoder = Arc::new(Self::open(&key.0)?);
+    open.retain(|_, handle| handle.strong_count() > 0);
+    open.insert(key, Arc::downgrade(&encoder));
+    Ok(encoder)
+  }
+
   /// Open a vendored model directory (`model.safetensors` + `tokenizer.json` +
   /// `config.json`). Every architecture constant is READ from the model's own
   /// config; any semantics this implementation does not reproduce (pre-norm, RMS
@@ -361,6 +390,11 @@ impl CodeEncoder {
     Ok(gpu)
   }
 
+  /// The CUDA rung for THIS model (outside the ladder: the parity oracles' seam).
+  pub fn open_cuda(&self) -> Result<CudaEncoder, String> {
+    CudaEncoder::open(&self.model_weights(None)?)
+  }
+
   /// The six GEMM shapes of one layer as `(dim_in, weight, rows_out)` — the
   /// bench's dispatch-only ceiling walks them with the resident weights.
   pub fn layer_gemm_shapes(&self, layer: usize) -> Result<Vec<GemmShape<'_>>, String> {
@@ -482,5 +516,22 @@ impl CodeEncoder {
   /// L2-normalized QUERY embedding — the model card's required task prefix applied.
   pub fn embed_query(&self, query: &str) -> Result<Vec<f32>, String> {
     self.embed(&format!("{QUERY_PREFIX}{query}"))
+  }
+
+  /// The query embedding a search uses. By default [`Self::embed_query`]: fixed-order on
+  /// the CPU, the same bits on every machine. `VORPAL_QUERY_ENCODER=device` runs it on the
+  /// CUDA rung instead, for a long-lived server: milliseconds per query inside the
+  /// doc-side parity bound, against opening the device once and keeping the model in its
+  /// memory. Without that rung (none opened, or retired) the query runs fixed-order.
+  pub fn embed_query_serving(&self, query: &str) -> Result<Vec<f32>, String> {
+    static ON_DEVICE: OnceLock<bool> = OnceLock::new();
+    if *ON_DEVICE.get_or_init(|| std::env::var_os("VORPAL_QUERY_ENCODER").is_some_and(|v| v == "device")) {
+      let path = self.doc_side_rung().path();
+      if matches!(path, GemmPath::Cuda(_)) {
+        let mut rows = self.embed_batch_with(&[&format!("{QUERY_PREFIX}{query}")], path)?;
+        return rows.pop().ok_or_else(|| "encoder: batch of one produced no row (invariant)".to_string());
+      }
+    }
+    self.embed_query(query)
   }
 }

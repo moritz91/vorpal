@@ -530,9 +530,12 @@ embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on 
   NDCG@10 on the kernel, and otherwise differ only in disk. It also embeds referenced
   definitions in the background, which lets it surface answers the name-based channels
   never find. That fill runs on the GPU
-  when one is present (Metal, Vulkan, or DX12 through `wgpu`; Apple, NVIDIA, AMD, Intel),
-  otherwise on the platform BLAS or portable CPU code. Results do not depend on which
-  built the embeddings. `VORPAL_ENCODER_GPU=off` forces CPU.
+  when one is present (Metal, Vulkan, or DX12 through `wgpu`; Apple, NVIDIA, AMD, Intel;
+  or CUDA, where `wgpu` finds no adapter, as under WSL), otherwise on the platform BLAS or
+  portable CPU code. Results do not depend on which built the embeddings.
+  `VORPAL_ENCODER_GPU=off` forces CPU. CUDA needs the CUDA 12 or 13 runtime, cuBLAS and
+  NVRTC; `VORPAL_CUDA_LIB_DIR` names their directory when the system does not. A long-lived
+  server can also embed queries there with `VORPAL_QUERY_ENCODER=device`.
 
 Graded retrieval on three corpora with the bundled labelled query sets (`xtask/labels/`:
 54 / 54 / 55 queries across six classes from exact name to paraphrase; every grade cites a

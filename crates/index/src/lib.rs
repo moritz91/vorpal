@@ -2720,7 +2720,7 @@ impl EncoderCache {
 /// A failed open is a STATED degradation, never a failed search.
 fn open_selected_encoder(
   index_root: &Path,
-) -> (Option<Box<vorpal_ann::encoder::CodeEncoder>>, Option<String>) {
+) -> (Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>, Option<String>) {
   let selection = match encoder_selection(index_root) {
     Some(EncoderSelection::Off) => None, // deliberate per-index opt-out
     Some(EncoderSelection::Model(model_dir)) => Some(model_dir),
@@ -2728,8 +2728,8 @@ fn open_selected_encoder(
   };
   match selection {
     None => (None, None),
-    Some(model_dir) => match vorpal_ann::encoder::CodeEncoder::open(&model_dir) {
-      Ok(encoder) => (Some(Box::new(encoder)), None),
+    Some(model_dir) => match vorpal_ann::encoder::CodeEncoder::open_shared(&model_dir) {
+      Ok(encoder) => (Some(encoder), None),
       Err(reason) => (
         None,
         Some(format!("encoder disabled: {reason} ({})", model_dir.display())),
@@ -2877,7 +2877,7 @@ fn ensure_dense(
   index_dir: &Path,
   kg: &Kg,
   stamp: u64,
-  encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   cap_secs: Option<f64>,
 ) {
   let Some(encoder) = encoder else {
@@ -3102,7 +3102,7 @@ pub fn set_bm25_override(index_dir: &Path, enabled: bool, evidence: &str) -> Res
 fn ensure_ann(
   index_dir: &Path,
   selection: SemanticTier,
-  dense_encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  dense_encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   dense_budget: Option<f64>,
   text_index: bool,
   cancel: Option<&WarmCancel>,
@@ -5383,7 +5383,7 @@ pub struct Searcher {
   /// `encoder.dir` selection. `None` = unconfigured, or the open failed — then the
   /// reason is stated in `encoder_note` and searches keep serving the fused
   /// ranking (an optional tier may degrade, never fail a search).
-  encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   /// Present exactly when an encoder SELECTION could not be honored (stated
   /// degradation — surfaced by [`Searcher::encoder_status`]).
   encoder_note: Option<String>,
@@ -5421,7 +5421,7 @@ impl Searcher {
   /// encoder the warm resolved from the root.
   fn open_with_encoder(
     index_dir: &Path,
-    encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+    encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
     encoder_note: Option<String>,
   ) -> Result<Searcher, Box<dyn Error>> {
     // Pin the generation for the handle's lifetime: an immutable, content-addressed snapshot,
@@ -5629,7 +5629,8 @@ impl Searcher {
     }
   }
 
-  /// The fixed-order QUERY embedding for the dense channel — computed ONCE per
+  /// The QUERY embedding for the dense channel (fixed-order on the CPU unless the server
+  /// asked for the device, see `CodeEncoder::embed_query_serving`) — computed ONCE per
   /// search and handed to the rerank too (`rerank_with_encoder`), so the channel
   /// adds no encoder work beyond the sidecar scan. `None` = the channel is off
   /// for this handle (no fresh sidecar, gate off, or no encoder); a runtime embed
@@ -5638,7 +5639,7 @@ impl Searcher {
     if !self.dense_enabled || self.dense.is_none() {
       return None;
     }
-    self.encoder.as_ref()?.embed_query(query).ok()
+    self.encoder.as_ref()?.embed_query_serving(query).ok()
   }
 
   /// Which warm tiers this handle holds, as `(ann, postings)` — fresh-and-open vs
