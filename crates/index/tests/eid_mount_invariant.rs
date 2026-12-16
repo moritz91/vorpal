@@ -35,7 +35,7 @@ fn ids(base: &std::path::Path) -> Vec<(String, String, u128)> {
   let mut ids: Vec<(String, String, u128)> = (0..kg.node_count() as u64)
     .filter_map(|i| kg.node(NodeId::new(i)))
     .filter_map(|n| {
-      let rel = n.path.strip_prefix(&root).unwrap_or(&n.path).trim_start_matches('/').to_string();
+      let rel = n.path.strip_prefix(&root).unwrap_or(n.path).trim_start_matches('/').to_string();
       // A file node is named by its (absolute) path: a label, not part of the identity.
       let name = n.name.strip_prefix(&root).map_or(n.name.to_string(), |r| r.trim_start_matches('/').to_string());
       n.external_id.map(|e| (rel, name, e))
