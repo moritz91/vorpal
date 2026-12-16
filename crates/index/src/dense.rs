@@ -490,6 +490,11 @@ pub(crate) struct DenseRecord {
   pub fill_secs: f64,
   /// Checkpoints committed over the sidecar's life.
   pub checkpoints: u64,
+  /// Rows taken from the content-addressed vector store (`vecstore.rs`) instead of
+  /// embedded, over every fill round.
+  pub store_hits: u64,
+  /// Rows embedded (store misses), over every fill round.
+  pub store_misses: u64,
 }
 
 pub(crate) fn read_record(dir: &Path) -> Option<DenseRecord> {
@@ -540,6 +545,8 @@ pub(crate) fn read_record(dir: &Path) -> Option<DenseRecord> {
     surface_truncations: u64_of("surface_truncations").unwrap_or(0),
     fill_secs: f64_of("fill_secs").or_else(|| f64_of("build_secs"))?,
     checkpoints: u64_of("checkpoints").unwrap_or(0),
+    store_hits: u64_of("store_hits").unwrap_or(0),
+    store_misses: u64_of("store_misses").unwrap_or(0),
   })
 }
 
@@ -568,6 +575,8 @@ pub(crate) fn write_record(dir: &Path, record: &DenseRecord) -> std::io::Result<
   fields.insert("surface_truncations", record.surface_truncations.into());
   fields.insert("fill_secs", record.fill_secs.into());
   fields.insert("checkpoints", record.checkpoints.into());
+  fields.insert("store_hits", record.store_hits.into());
+  fields.insert("store_misses", record.store_misses.into());
   fields.insert("version", VERSION.into());
   let json = serde_json::to_string(&fields).map_err(std::io::Error::other)?;
   let tmp = dir.join(format!("{RECORD_FILE}.tmp"));
@@ -791,6 +800,8 @@ pub(crate) fn fill(
         surface_truncations: 0,
         fill_secs: 0.0,
         checkpoints: 0,
+        store_hits: 0,
+        store_misses: 0,
       },
       Rows { ids: Vec::new(), scales: Vec::new(), codes: Vec::new(), halves: Vec::new() },
     ),
@@ -833,24 +844,89 @@ pub(crate) fn fill(
     builder.truncations = 0;
     (surfaces, tokens, fallbacks, truncations)
   };
+  // The content-addressed vector store (`vecstore.rs`): rows already embedded for the
+  // same surface text under this model and numeric path are read, not recomputed. The
+  // partition follows the rung that actually computes the rows; any store failure
+  // degrades to embedding every row, as before the store existed.
+  let model = encoder.model_identity();
+  let open_store = |family: &str| -> Option<crate::vecstore::VectorStore> {
+    let root = crate::vecstore::store_root()?;
+    match crate::vecstore::VectorStore::open(&root, model, dim, family) {
+      Ok(store) => Some(store),
+      Err(error) => {
+        vorpal_kg::phase_stamp(&format!("dense: vector store unavailable ({error}); embedding every row"));
+        None
+      }
+    }
+  };
+  let family_now = || -> &'static str {
+    match rung.path() {
+      vorpal_ann::encoder::GemmPath::FixedOrder => "cpu-fixed",
+      vorpal_ann::encoder::GemmPath::Throughput => "cpu-throughput",
+      _ if rung.gpu().is_some_and(|gpu| gpu.fault().is_some()) => "cpu-throughput",
+      _ => "wgpu",
+    }
+  };
+  let mut store_family = family_now();
+  let mut store = open_store(store_family);
+  if let Some(store) = &store {
+    vorpal_kg::phase_stamp(&format!("dense: vector store {store_family} holds {} rows", store.len()));
+  }
   let mut next = prepare(&mut builder, cursor);
   loop {
     let end = (cursor + BATCH_SEQUENCES).min(referenced);
     let batch_ids = &order[cursor..end];
     let (surfaces, batch_tokens, fallbacks, truncations) = next;
     let texts: Vec<&str> = surfaces.iter().map(String::as_str).collect();
+    if family_now() != store_family {
+      store_family = family_now();
+      store = open_store(store_family);
+    }
+    let keys: Vec<crate::vecstore::Key> =
+      texts.iter().map(|text| crate::vecstore::key_of(&recipe, text)).collect();
+    let mut cached: Vec<Option<Vec<f32>>> =
+      store.as_ref().map_or_else(|| vec![None; keys.len()], |store| store.get_many(&keys));
+    let misses: Vec<usize> = (0..keys.len()).filter(|&i| cached[i].is_none()).collect();
+    let miss_texts: Vec<&str> = misses.iter().map(|&i| texts[i]).collect();
     let batch_started = std::time::Instant::now();
-    let (embedded, prepared) = std::thread::scope(|scope| {
+    let (computed, prepared) = std::thread::scope(|scope| {
       let producer = (end < referenced).then(|| {
         let builder = &mut builder;
         scope.spawn(move || prepare(builder, end))
       });
-      let embedded = encoder.embed_batch_with(&texts, rung.path());
+      let computed =
+        if miss_texts.is_empty() { Ok(Vec::new()) } else { encoder.embed_batch_with(&miss_texts, rung.path()) };
       let prepared = producer.map(|handle| handle.join());
-      (embedded, prepared)
+      (computed, prepared)
     });
-    let embedded = embedded?;
+    let computed = computed?;
     let elapsed = batch_started.elapsed().as_secs_f64();
+    if computed.len() != misses.len() {
+      return Err("dense sidecar: encoder returned a short batch (invariant)".to_string());
+    }
+    // The rows computed now go to the partition of the path that computed them (a GPU
+    // fault during this batch files them as CPU rows), durably, before they are used.
+    if !computed.is_empty() {
+      if family_now() != store_family {
+        store_family = family_now();
+        store = open_store(store_family);
+      }
+      if let Some(open) = store.as_mut() {
+        let rows: Vec<(crate::vecstore::Key, &[f32])> =
+          misses.iter().zip(&computed).map(|(&i, row)| (keys[i], row.as_slice())).collect();
+        if let Err(error) = open.append(&rows) {
+          vorpal_kg::phase_stamp(&format!("dense: vector store append failed ({error}); continuing without it"));
+          store = None;
+        }
+      }
+    }
+    record.store_hits += (keys.len() - misses.len()) as u64;
+    record.store_misses += misses.len() as u64;
+    let miss_tokens: u64 = miss_texts.iter().map(|text| encoder.sequence_len(text) as u64).sum();
+    for (&i, row) in misses.iter().zip(computed) {
+      cached[i] = Some(row);
+    }
+    let embedded: Vec<Vec<f32>> = cached.into_iter().map(Option::unwrap_or_default).collect();
     next = match prepared {
       Some(Ok(prepared)) => prepared,
       Some(Err(_)) => return Err("dense sidecar: surface producer panicked".to_string()),
@@ -890,8 +966,8 @@ pub(crate) fn fill(
     record.covered_tokens += batch_tokens;
     record.fill_secs += elapsed;
     // The second batch onward measures the rate (the first pays the weights' page-in).
-    if round_batches >= 2 {
-      fastest_per_token = fastest_per_token.min(elapsed / batch_tokens.max(1) as f64);
+    if round_batches >= 2 && miss_tokens > 0 {
+      fastest_per_token = fastest_per_token.min(elapsed / miss_tokens as f64);
       record.measured_s_per_token = fastest_per_token;
     }
     let exhausted = cursor >= referenced;
@@ -1118,6 +1194,8 @@ mod record_tests {
       surface_truncations: 0,
       fill_secs: 1.5,
       checkpoints: 1,
+      store_hits: 0,
+      store_misses: 0,
     }
   }
 

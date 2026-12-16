@@ -4780,6 +4780,7 @@ dependencies = [
 name = "vorpal-index"
 version = "0.10.2+moritz.10"
 dependencies = [
+ "blake3",
  "bytemuck",
  "fd-lock",
  "memchr",

@@ -24,6 +24,7 @@ pub mod autowarm;
 pub mod graph_predicates;
 pub mod postings;
 pub mod textpostings;
+mod vecstore;
 pub mod records;
 pub mod textsearch;
 pub mod chunks;
