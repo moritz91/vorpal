@@ -375,3 +375,11 @@ or reviewed by that session.
   `//` comment family (their definitions are JavaScript), which feeds the dense surfaces
   too. The channel is computed and exposed (`Searcher::text_ranked`, eval arm `text`);
   it enters the default ranking with the planner (milestone 3, D3).
+- **Content-addressed vector store (done, accepted):** `crates/index/src/vecstore.rs`,
+  used by the dense fill. Partitions per (model, dim, numeric family); append-only
+  checksummed segments; torn tails ignored and never appended into; fsync before use.
+  End to end on Loom main (3 281 definitions, 1 739 covered, CPU encoder): first warm
+  1 737 misses, 137.6 s; after editing one function body and re-indexing, the new
+  generation's warm takes **1 738 rows from the store and embeds 1** — 2.7 s (≈50×).
+  Since the CPU throughput GEMM is not bit-stable across thread counts, the store also
+  makes rebuilt sidecars reproducible: a surface's first computed vector is reused.

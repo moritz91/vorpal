@@ -67,6 +67,9 @@ pub(crate) fn store_root() -> Option<PathBuf> {
 
 /// One partition of the store, opened for lookups and appends.
 pub(crate) struct VectorStore {
+  root: PathBuf,
+  model: u128,
+  family: String,
   dir: PathBuf,
   dim: usize,
   /// key → (segment number, byte offset of the record).
@@ -95,7 +98,7 @@ impl VectorStore {
       })
       .collect();
     segments.sort_unstable();
-    let mut store = VectorStore { dir, dim, rows: HashMap::new(), last: 0, torn: Vec::new() };
+    let mut store = VectorStore { root: root.to_path_buf(), model, family: family.to_string(), dir, dim, rows: HashMap::new(), last: 0, torn: Vec::new() };
     let width = Self::record_bytes(dim);
     for &segment in &segments {
       store.last = store.last.max(segment);
@@ -176,7 +179,7 @@ impl VectorStore {
     let _guard = lock.write()?;
     // Re-read the partition under the lock: rows another process appended since our
     // open are found (and skipped), and the tail segment is the true current one.
-    let reopened = Self::reopen(&self.dir, self.dim)?;
+    let reopened = VectorStore::open(&self.root, self.model, self.dim, &self.family)?;
     self.rows = reopened.rows;
     self.last = reopened.last;
     self.torn = reopened.torn;
@@ -231,15 +234,6 @@ impl VectorStore {
     self.last = self.last.max(segment);
     Ok(placed.len())
   }
-
-  fn reopen(dir: &Path, dim: usize) -> std::io::Result<VectorStore> {
-    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-    let mut parts = name.rsplitn(3, '-');
-    let family = parts.next().unwrap_or_default().to_string();
-    let _dim = parts.next();
-    let model = u128::from_str_radix(parts.next().unwrap_or_default(), 16).unwrap_or(0);
-    VectorStore::open(dir.parent().unwrap_or(dir), model, dim, &family)
-  }
 }
 
 #[cfg(test)]
@@ -287,6 +281,20 @@ mod tests {
     let last = VectorStore::open(&root, 1, 2, "cpu").unwrap();
     assert_eq!(last.len(), 2, "the new row lands in a fresh segment, the torn one keeps its valid prefix");
     assert_eq!(last.get_many(&[b])[0].as_deref(), Some(&[2.0, 2.0][..]));
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn a_family_with_a_dash_appends_into_its_own_partition() {
+    let root = temp_root("dash");
+    let mut store = VectorStore::open(&root, 0xABC, 2, "cpu-throughput").unwrap();
+    let (a, b) = (key_of("r", "a"), key_of("r", "b"));
+    store.append(&[(a, &[1.0, 0.0])]).unwrap();
+    store.append(&[(b, &[0.0, 1.0])]).unwrap();
+    assert_eq!(store.len(), 2, "the second append keeps the first one's rows");
+    let partitions: Vec<_> = fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(partitions.len(), 1, "no stray partition: {partitions:?}");
+    assert_eq!(VectorStore::open(&root, 0xABC, 2, "cpu-throughput").unwrap().len(), 2);
     let _ = fs::remove_dir_all(&root);
   }
 
