@@ -464,3 +464,12 @@ or reviewed by that session.
   vcs-lab. Caveat: at small budgets many items are signature lines (locating, not reading).
 - **Open:** the commit-history numbers for the encoder configuration; context with the
   encoder; statements in the pack (milestone 6, with Loom's status).
+
+### Milestone 4 — revision-aware indexing
+
+- **Durable publication (done):** `commit_generation` fsyncs every staged artifact and
+  directory before the rename into `gen/`, syncs `gen/` after it, and syncs the root after
+  the `CURRENT` swap (Unix; Windows syncs files, NTFS journals directory entries). Cost on
+  this repository (25 k definitions): cold index 1.81 s of 20.3 s; incremental 0.09 s of
+  0.23 s (unchanged buckets are hard links to already-durable inodes). **Open:** a
+  power-cut test (QEMU, as vcs-lab's campaigns do) — an in-process test cannot prove it.

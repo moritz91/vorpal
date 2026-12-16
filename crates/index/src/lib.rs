@@ -1951,6 +1951,45 @@ pub(crate) fn staging_nonce() -> u64 {
   NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `fsync` every regular file under `dir` (recursively), then every directory, children
+/// before parents. On Unix a read-only handle is enough; Windows needs a writable handle
+/// for `FlushFileBuffers`, and directory entries there are journaled by NTFS (no
+/// directory sync).
+fn sync_tree(dir: &Path) -> io::Result<()> {
+  for entry in fs::read_dir(dir)? {
+    let entry = entry?;
+    let kind = entry.file_type()?;
+    let path = entry.path();
+    if kind.is_dir() {
+      sync_tree(&path)?;
+    } else if kind.is_file() {
+      sync_file(&path)?;
+    }
+  }
+  sync_dir(dir)
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+  #[cfg(windows)]
+  let file = fs::OpenOptions::new().write(true).open(path)?;
+  #[cfg(not(windows))]
+  let file = fs::File::open(path)?;
+  file.sync_all()
+}
+
+/// `fsync` a directory so the entries created or renamed in it are durable (Unix only).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+  #[cfg(unix)]
+  {
+    fs::File::open(dir)?.sync_all()
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = dir;
+    Ok(())
+  }
+}
+
 pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> io::Result<String> {
   // Sweep staging scratch that is not part of the named artifact set (spill files, tmp names)
   // so the generation holds exactly its artifacts.
@@ -2017,6 +2056,15 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
   // very end of the build. The id remains a pure function of the artifact bytes — the
   // folding shape is an internal detail of this binary version (ids are content addresses,
   // not a cross-version interchange format; see docs/INDEX_FORMAT.md).
+  // Durability before publication (SEMANTIC_ENGINE §1, milestone 4): every artifact and
+  // every directory of the staged generation reaches stable storage BEFORE it is renamed
+  // into place and BEFORE `CURRENT` names it — a power loss (or a VM kill) can then leave
+  // `CURRENT` naming the prior generation or this complete one, never one whose bytes are
+  // missing. Unchanged buckets are hard links to inodes already durable from an earlier
+  // generation, so syncing them costs nothing.
+  vorpal_kg::phase_stamp("commit: sync start");
+  sync_tree(&staging)?;
+  vorpal_kg::phase_stamp("commit: sync done");
   vorpal_kg::phase_stamp("commit: content-id hash start");
   let id = generation_content_id(&staging)?;
   vorpal_kg::phase_stamp("commit: content-id hash done");
@@ -2036,6 +2084,7 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
       fs::remove_dir_all(&final_dir)?;
     }
     fs::rename(&staging, &final_dir)?;
+    sync_dir(&root.join("gen"))?;
   }
 
   // Carry the prior generation's lazy ANN tier forward (hardlink; copy as fallback) so an
@@ -2089,6 +2138,9 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
     file.sync_all()?;
   }
   fs::rename(&current_tmp, root.join("CURRENT"))?;
+  // The swap itself must be durable too: a crash after a reader saw the new pointer must
+  // not roll it back to the prior one on disk.
+  sync_dir(root)?;
 
   // GC: keep the new generation and the prior one; sweep everything else under gen/ —
   // superseded generations and dead staging dirs — skipping anything modified in the last two
