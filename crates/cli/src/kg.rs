@@ -85,6 +85,11 @@ pub struct IndexArg {
   /// fast-stat, which trusts size+mtime outside the racy window.
   #[clap(long)]
   verify: bool,
+  /// Seed a new index from another index root's current generation (hard links) before
+  /// building: a workspace copy of a tree starts from the main tree's index, reusing every
+  /// unchanged file's extraction by content. Refused if the index already exists.
+  #[clap(long, value_name = "INDEX_ROOT")]
+  seed_from: Option<PathBuf>,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -613,6 +618,11 @@ pub fn run_index(arg: IndexArg, project: Result<ProjectConfig>) -> Result<ExitCo
   // faults and ~4 s of avoidable system CPU per kernel build, BENCHMARKS.md 2026-09-06).
   vorpal_index::retain_dirty_pages_for_batch_run();
   let out = arg.out.unwrap_or_else(|| arg.src.join(DEFAULT_INDEX_DIR));
+  if let Some(seed) = &arg.seed_from {
+    let id = vorpal_index::seed_index_root(seed, &out)
+      .with_context(|| format!("seeding {} from {}", out.display(), seed.display()))?;
+    println!("seeded from {} (generation {id})", seed.display());
+  }
   let mode = if arg.verify {
     vorpal_index::CacheMode::Verified
   } else {

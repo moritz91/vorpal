@@ -917,6 +917,8 @@ fn build_index_inner(
   // once, sequentially; buffering them in RAM only raised the peak footprint (~220 MB at
   // kernel scale).
   let error_files = std::sync::atomic::AtomicU64::new(0);
+  // Products reused by content (stat changed, bytes did not) — reported after the stream.
+  let content_reused = std::sync::atomic::AtomicU64::new(0);
   let error_nodes = std::sync::atomic::AtomicU64::new(0);
   let error_bytes = std::sync::atomic::AtomicU64::new(0);
   let excluded_files = std::sync::atomic::AtomicU64::new(0);
@@ -1051,6 +1053,42 @@ fn build_index_inner(
               return Ok(StreamWork::Skipped);
             }
             return Ok(StreamWork::ReplayedPacked(entry.path.clone()));
+          }
+          // Content-addressed reuse (SEMANTIC_ENGINE §4.3, milestone 4): the stat differs
+          // but the bytes may not — a fresh workspace copy, a checkout, a `touch`. Same size,
+          // same extraction identity, and the file's xxh3 equal to the digest the product
+          // was extracted from ⇒ the product IS this file's extraction. It is re-stamped
+          // with the current mtime (bytes 16..24 of the header; nothing else depends on the
+          // stamp) — exactly the bytes a fresh extraction would write, so builds stay
+          // bit-reproducible — and travels the fresh-product path, never re-parsed.
+          if peek_product_stamps(bytes).is_some_and(|(size, _)| size == entry.size)
+            && vorpal_ingest::peek_product_grammar_digest(bytes)
+              == extractor.extraction_identity_for_path(&entry.path)
+            && let Some(stored) = vorpal_ingest::peek_product_digest(bytes)
+            && fs::read(&entry.path).is_ok_and(|source| xxhash_rust::xxh3::xxh3_64(&source) == stored)
+            && validate_product(bytes)
+          {
+            let ec = vorpal_ingest::peek_product_error_nodes(bytes).unwrap_or(0);
+            let eb = vorpal_ingest::peek_product_error_bytes(bytes).unwrap_or(0);
+            if ec > 0 {
+              error_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+              error_nodes.fetch_add(ec as u64, std::sync::atomic::Ordering::Relaxed);
+              error_bytes.fetch_add(eb, std::sync::atomic::Ordering::Relaxed);
+            }
+            let unhealthy = policy.has_unhealthy_parse(ec, eb, entry.size);
+            if unhealthy && policy.mode == ParseHealthMode::Fail {
+              note_unhealthy(&entry.path, eb, entry.size);
+            }
+            if unhealthy && policy.mode == ParseHealthMode::Exclude {
+              excluded_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+              return Ok(StreamWork::Skipped);
+            }
+            content_reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut restamped = pack_pool.grab();
+            restamped.clear();
+            restamped.extend_from_slice(bytes);
+            restamped[16..24].copy_from_slice(&entry.mtime_ns.to_le_bytes());
+            return Ok(StreamWork::ParsedEncoded(entry.path.clone(), restamped));
           }
         }
       }
@@ -1251,8 +1289,10 @@ fn build_index_inner(
     reused: false,
     graph_reused: false,
     cache_mode: cache_mode.label(),
-    indexed: reparsed,
-    skipped: replayed,
+    // Content-reused products travel the fresh path but were never parsed: they count as
+    // replayed.
+    indexed: reparsed.saturating_sub(content_reused.load(std::sync::atomic::Ordering::Relaxed)),
+    skipped: replayed + content_reused.load(std::sync::atomic::Ordering::Relaxed),
     error_files: error_files.into_inner(),
     error_nodes: error_nodes.into_inner(),
     error_bytes: error_bytes.into_inner(),
@@ -4860,6 +4900,52 @@ pub fn search_report_filtered(
   filter: &SearchFilter,
 ) -> Result<records::SearchReport, Box<dyn Error>> {
   cached_searcher(index_dir)?.report(query, k, filter)
+}
+
+/// Seed a NEW index root `out` from an existing root `seed` (SEMANTIC_ENGINE §4.3,
+/// per-workspace roots): the seed's current generation directory is hard-linked into
+/// `out/gen/<id>` (copied where links are refused) and `out/CURRENT` names it. The next
+/// `build_index` into `out` then starts from that generation — products replay by stat,
+/// or by content when the stat changed (a fresh copy of the tree), and the generation's
+/// sidecars carry. Only the generation directory is shared: it is immutable (artifacts are
+/// replaced by rename, never written in place), so the seed can never be changed through
+/// `out`. Refuses when `out` already holds an index.
+pub fn seed_index_root(seed: &Path, out: &Path) -> io::Result<String> {
+  if out.join("CURRENT").exists() {
+    return Err(io::Error::other(format!("{} already holds an index; not seeding", out.display())));
+  }
+  let pointer = fs::read_to_string(seed.join("CURRENT"))?;
+  let rel = pointer.trim();
+  let Some(id) = rel.strip_prefix("gen/").filter(|id| !id.is_empty() && !id.contains('/')) else {
+    return Err(io::Error::other(format!("{}: CURRENT does not name a generation", seed.display())));
+  };
+  fn link_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+      let entry = entry?;
+      let (src, dst) = (entry.path(), to.join(entry.file_name()));
+      if entry.file_type()?.is_dir() {
+        link_tree(&src, &dst)?;
+      } else if fs::hard_link(&src, &dst).is_err() {
+        fs::copy(&src, &dst)?;
+      }
+    }
+    Ok(())
+  }
+  let staging = out.join("gen").join(format!(".seed-{}-{}", std::process::id(), staging_nonce()));
+  link_tree(&seed.join(rel), &staging)?;
+  sync_tree(&staging)?;
+  fs::rename(&staging, out.join("gen").join(id))?;
+  sync_dir(&out.join("gen"))?;
+  let tmp = out.join("CURRENT.tmp");
+  {
+    let mut file = fs::File::create(&tmp)?;
+    io::Write::write_all(&mut file, format!("gen/{id}\n").as_bytes())?;
+    file.sync_all()?;
+  }
+  fs::rename(&tmp, out.join("CURRENT"))?;
+  sync_dir(out)?;
+  Ok(id.to_string())
 }
 
 /// The budgeted context pack for `task` (`context.rs`) from the cached searcher of
