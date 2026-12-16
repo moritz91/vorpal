@@ -473,3 +473,38 @@ or reviewed by that session.
   this repository (25 k definitions): cold index 1.81 s of 20.3 s; incremental 0.09 s of
   0.23 s (unchanged buckets are hard links to already-durable inodes). **Open:** a
   power-cut test (QEMU, as vcs-lab's campaigns do) — an in-process test cannot prove it.
+- **Reuse by content, not by timestamp (done):** a cached product whose file has another
+  mtime but the same bytes is re-stamped and replayed. A full copy of this repository with
+  every mtime changed: 19.7 s → 3.2 s, 0 of 2 047 files parsed, and the same generation id
+  as a scratch build.
+- **Per-workspace roots (done):** `vorpal index --seed-from ROOT` / `seed_index_root`
+  hard-links a root's current, immutable generation into a new root. The seed is never
+  changed through it (tests/workspace_seed.rs).
+- **Revision identity (done):** `source.rs`. `vorpal index --revision R [--workspace W]
+  [--dirty]` (`build_index_from`) records the source against the generation that very
+  build committed; context packs and MCP results carry it as `source`; an unlabelled
+  rebuild answers "unknown". A `SourcePin` (generation and/or clean revision) is checked on
+  the opened handle and refuses a mismatch (`context_pack_pinned`, `search_report_pinned`).
+  The record is `sources.json` in the root rather than §4.3's per-generation `source.json`:
+  a generation id is a function of content, and a revert must stay one generation.
+- **Contract tests** (tests/revision_contracts.rs): labels and pins; six workspaces edited
+  concurrently with identical wording never see each other's uncommitted code; a deleted
+  and a renamed definition are never current, also while the tiers are still the carried
+  ones.
+- **Cost per workspace** (release build, lexical tiers, seeded from main):
+
+  | repository | first index + warm | one real edit: index + warm | disk per workspace |
+  |---|---|---|---|
+  | Loom (3.3 k definitions) | 1.5 + 0.45 s | 0.39 + 0.44 s | 17–29 MB |
+  | this one (25 k definitions) | 3.4–4.2 + 2.2–2.5 s | 0.65 + 2.2 s | 445 MB (main: 970 MB) |
+
+  Most of the 445 MB are product packs rewritten because each product stores its file's
+  mtime, which a fresh copy changes; a copy that keeps mtimes would share them.
+- **Decision — no per-workspace vector overlay (revises §4.3).** A complete generation per
+  workspace costs under a second per edit at Loom's size and keeps the simpler guarantee: a
+  query reads exactly one immutable generation, with no base/delta merge to get wrong. The
+  embedding work, the only expensive part, is already shared through the vector store. To be
+  revisited if a kernel-size tree has to serve many workspaces.
+- **Open:** the power-cut test; garbage collection of the vector store (it only grows, by
+  about 3.1 KB per new definition text: 116 revisions of this repository hold 22 549 texts,
+  ~70 MB); the workspace lifecycle in Loom (milestone 7).
