@@ -1984,6 +1984,14 @@ impl Server {
         // Typed tools return their records/pagination here; text-only tools return `{}`.
         // Generation identity rides every success either way.
         data["generation"] = self.generation_id();
+        // The revision/workspace that generation was built from, when its builder said so;
+        // absent = unknown (a watch rebuild after the labelled one, say).
+        if let Some(source) = data["generation"]
+          .as_str()
+          .and_then(|id| vorpal_index::source::sources_of(&self.index_dir, id).pop())
+        {
+          data["source"] = json!(source);
+        }
         vorpal_kg::phase_stamp(&format!("tool_result: {tool} shaped"));
         json!({
           "content": [{"type": "text", "text": text}],

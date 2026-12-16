@@ -67,6 +67,9 @@ pub struct ContextItem {
 #[derive(Serialize, Debug)]
 pub struct ContextPack {
   pub generation: String,
+  /// The source revision and workspace that generation was built from, when recorded.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub source: Option<crate::source::SourceRecord>,
   pub budget_tokens: usize,
   pub used_tokens: usize,
   pub items: Vec<ContextItem>,
@@ -232,7 +235,8 @@ impl Searcher {
       (group, item.role != "anchor", std::cmp::Reverse((item.value * 1e6) as i64), item.node.id)
     });
     Ok(ContextPack {
-      generation: self.generation_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+      generation: self.generation(),
+      source: None,
       budget_tokens,
       used_tokens: used,
       items: chosen,

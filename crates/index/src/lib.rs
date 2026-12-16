@@ -24,6 +24,7 @@ pub mod autowarm;
 pub mod graph_predicates;
 pub mod postings;
 pub mod textpostings;
+pub mod source;
 pub mod context;
 mod vecstore;
 pub mod records;
@@ -63,6 +64,9 @@ use vorpal_kg::NodeId;
 /// Summary of an indexing run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexReport {
+  /// The generation this run committed or reused — its own id, not a later reading of
+  /// `CURRENT`. Empty when the commit is still pending (the live lane's deferred tail).
+  pub generation: String,
   /// The tree was unchanged since the last index — reused without re-parsing (§3.4).
   pub reused: bool,
   /// The committed generation's GRAPH artifacts — the node store AND the edge families —
@@ -718,6 +722,7 @@ fn build_index_inner(
       }
       if let Ok(nodes) = Kg::peek_node_count(&prior) {
         return Ok(IndexReport {
+          generation: generation_name(&prior),
           reused: true,
           graph_reused: true,
           cache_mode: cache_mode.label(),
@@ -1285,7 +1290,8 @@ fn build_index_inner(
       return Err(err.into());
     }
   };
-  let report = IndexReport {
+  let mut report = IndexReport {
+    generation: String::new(),
     reused: false,
     graph_reused: false,
     cache_mode: cache_mode.label(),
@@ -1394,7 +1400,7 @@ fn build_index_inner(
   extractor.check_cpp_context_freshness().map_err(io::Error::other)?;
   manifest.save(&staging.join("manifest.bin"))?;
   // Commit: name the staged generation by its content, atomically repoint CURRENT, GC.
-  commit_generation(out, &prior, staging)?;
+  report.generation = commit_generation(out, &prior, staging)?;
   Ok(report)
 }
 
@@ -1945,9 +1951,10 @@ fn try_stamp_only_cutoff(
     pack_file.sync_all()?;
   }
   manifest.save(&staging.join("manifest.bin"))?;
-  commit_generation(out, prior, staging)?;
+  let generation = commit_generation(out, prior, staging)?;
   let nodes = Kg::peek_node_count(&vorpal_kg::resolve_index_dir(out)).unwrap_or(0);
   Ok(Some(IndexReport {
+    generation,
     // A stamp-only commit re-extracted the changed files and committed a NEW generation —
     // `reused` ("unchanged, nothing re-parsed") would misreport both. The GRAPH, however,
     // is a proven byte-identical carry.
@@ -2017,8 +2024,28 @@ fn sync_file(path: &Path) -> io::Result<()> {
   file.sync_all()
 }
 
+/// The id a generation directory is named by.
+pub(crate) fn generation_name(dir: &Path) -> String {
+  dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// [`build_index_env`], recording the source the tree was taken from against the generation
+/// this very run committed (`source.rs`).
+pub fn build_index_from(
+  src: &Path,
+  out: &Path,
+  cache_mode: CacheMode,
+  policy: ParseHealthPolicy,
+  env: &vorpal_ingest::ExtractionEnv,
+  source: &source::SourceRecord,
+) -> Result<IndexReport, Box<dyn Error>> {
+  let report = build_index_env(src, out, cache_mode, policy, env)?;
+  source::record_source(out, &report.generation, source)?;
+  Ok(report)
+}
+
 /// `fsync` a directory so the entries created or renamed in it are durable (Unix only).
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
   #[cfg(unix)]
   {
     fs::File::open(dir)?.sync_all()
@@ -4956,7 +4983,37 @@ pub fn context_pack(
   budget_tokens: usize,
   filter: &SearchFilter,
 ) -> Result<context::ContextPack, Box<dyn Error>> {
-  cached_searcher(index_dir)?.context(task, budget_tokens, filter)
+  context_pack_pinned(index_dir, task, budget_tokens, filter, &source::SourcePin::default())
+}
+
+/// [`context_pack`] refusing unless the index serves what `pin` requires. The check and the
+/// answer use ONE opened generation, so a rebuild between them cannot slip another in.
+pub fn context_pack_pinned(
+  index_dir: &Path,
+  task: &str,
+  budget_tokens: usize,
+  filter: &SearchFilter,
+  pin: &source::SourcePin,
+) -> Result<context::ContextPack, Box<dyn Error>> {
+  let searcher = cached_searcher(index_dir)?;
+  pin.check(index_dir, &searcher.generation())?;
+  let mut pack = searcher.context(task, budget_tokens, filter)?;
+  pack.source = source::sources_of(index_dir, &pack.generation).pop();
+  Ok(pack)
+}
+
+/// [`search_report_filtered`] under the same requirement, with the generation that answered.
+pub fn search_report_pinned(
+  index_dir: &Path,
+  query: &str,
+  k: usize,
+  filter: &SearchFilter,
+  pin: &source::SourcePin,
+) -> Result<(String, records::SearchReport), Box<dyn Error>> {
+  let searcher = cached_searcher(index_dir)?;
+  let generation = searcher.generation();
+  pin.check(index_dir, &generation)?;
+  Ok((generation, searcher.report(query, k, filter)?))
 }
 
 /// [`search_report_filtered`] with the semantic candidate pool served by the daemon's
@@ -6067,6 +6124,11 @@ impl Searcher {
     let out = self.rerank_with_encoder(query, fused, dense_query);
     vorpal_kg::phase_stamp("search: reranked");
     Ok(out)
+  }
+
+  /// The generation this handle answers from.
+  pub fn generation(&self) -> String {
+    generation_name(&self.generation_dir)
   }
 
   /// The `bm25text` channel's scored list (definition-text BM25, `textpostings.rs`):
