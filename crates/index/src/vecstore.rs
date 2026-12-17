@@ -29,10 +29,15 @@
 //! row a sidecar was built from is durable. Readers take no lock: they read only whole
 //! records with valid checksums. Segments roll at [`SEGMENT_BYTES`].
 //!
+//! Size: the store keeps at most [`max_bytes`] over all partitions. Past it, whole segments go,
+//! the one unused for longest first: a segment's modification time is when a row of it was last
+//! written or asked for (to [`USE_GRAIN`]). What is dropped costs its embedding again, if its
+//! text ever comes back; a partition's newest segment, which a writer may be appending to, stays.
+//!
 //! Every failure is a stated degradation: a store that cannot be opened or written makes
 //! the fill embed everything itself (as before the store existed), never a failed warm.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -43,7 +48,53 @@ const MAGIC: &[u8; 4] = b"VVEC";
 const VERSION: u32 = 1;
 const HEADER: usize = 16;
 /// A segment stops accepting appends past this size (the next batch opens a new one).
-pub(crate) const SEGMENT_BYTES: u64 = 1 << 30;
+/// ≈ 21 000 rows of 768 dimensions: the grain in which unused rows leave the store.
+pub(crate) const SEGMENT_BYTES: u64 = 64 << 20;
+/// How exactly a segment's last use is known: reading renews its time at most this often.
+const USE_GRAIN: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The store's size limit: `VORPAL_VECTOR_STORE_MAX_MB`, else 4 GiB (≈ 1.3 million rows of 768
+/// dimensions); 0 = none.
+fn max_bytes() -> u64 {
+  let mb = std::env::var("VORPAL_VECTOR_STORE_MAX_MB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(4096);
+  if mb == 0 { u64::MAX } else { mb.saturating_mul(1 << 20) }
+}
+
+/// The segments in `dir` as `(number, path, metadata)`, in number order.
+fn segments_in(dir: &Path) -> std::io::Result<Vec<(u32, PathBuf, fs::Metadata)>> {
+  let mut found: Vec<(u32, PathBuf, fs::Metadata)> = fs::read_dir(dir)?
+    .filter_map(|entry| {
+      let entry = entry.ok()?;
+      let number = entry.file_name().to_str()?.strip_prefix("seg-")?.strip_suffix(".vec")?.parse().ok()?;
+      Some((number, entry.path(), entry.metadata().ok()?))
+    })
+    .collect();
+  found.sort_unstable_by_key(|(number, ..)| *number);
+  Ok(found)
+}
+
+/// Remove the segments of the store at `root` unused for longest until it holds at most `limit`
+/// bytes, each partition's newest one excepted. Returns the bytes removed.
+fn evict(root: &Path, limit: u64) -> std::io::Result<u64> {
+  let (mut total, mut removable) = (0u64, Vec::new());
+  for partition in fs::read_dir(root)?.flatten().filter(|entry| entry.path().is_dir()) {
+    let mut segments = segments_in(&partition.path())?;
+    total += segments.iter().map(|(_, _, meta)| meta.len()).sum::<u64>();
+    segments.pop();
+    removable.extend(segments.into_iter().map(|(_, path, meta)| (meta.modified().ok(), path, meta.len())));
+  }
+  removable.sort();
+  let mut removed = 0;
+  for (_, path, size) in removable {
+    if total - removed <= limit {
+      break;
+    }
+    if fs::remove_file(&path).is_ok() {
+      removed += size;
+    }
+  }
+  Ok(removed)
+}
 
 pub(crate) type Key = [u8; 32];
 
@@ -68,17 +119,21 @@ pub(crate) fn store_root() -> Option<PathBuf> {
 /// One partition of the store, opened for lookups and appends.
 pub(crate) struct VectorStore {
   root: PathBuf,
-  model: u128,
-  family: String,
   dir: PathBuf,
   dim: usize,
   /// key → (segment number, byte offset of the record).
   rows: HashMap<Key, (u32, u64)>,
-  /// The highest segment number present.
-  last: u32,
-  /// Segments whose valid prefix ended before their file did (a torn tail): never
-  /// appended to again.
-  torn: Vec<u32>,
+  /// What has been read of each segment present.
+  segments: BTreeMap<u32, Scanned>,
+}
+
+/// How far a segment was read.
+#[derive(Clone, Copy)]
+struct Scanned {
+  /// The end of its valid prefix.
+  valid: u64,
+  /// Its file's length then. Longer than `valid`: a torn tail, never appended to again.
+  length: u64,
 }
 
 impl VectorStore {
@@ -91,49 +146,70 @@ impl VectorStore {
   pub(crate) fn open(root: &Path, model: u128, dim: usize, family: &str) -> std::io::Result<VectorStore> {
     let dir = root.join(format!("{model:032x}-{dim}-{family}"));
     fs::create_dir_all(&dir)?;
-    let mut segments: Vec<u32> = fs::read_dir(&dir)?
-      .filter_map(|entry| {
-        let name = entry.ok()?.file_name().into_string().ok()?;
-        name.strip_prefix("seg-")?.strip_suffix(".vec")?.parse().ok()
-      })
-      .collect();
-    segments.sort_unstable();
-    let mut store = VectorStore { root: root.to_path_buf(), model, family: family.to_string(), dir, dim, rows: HashMap::new(), last: 0, torn: Vec::new() };
-    let width = Self::record_bytes(dim);
-    for &segment in &segments {
-      store.last = store.last.max(segment);
-      let bytes = match fs::read(store.segment_path(segment)) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-          store.torn.push(segment);
-          continue;
-        }
-      };
-      if bytes.len() < HEADER
-        || &bytes[0..4] != MAGIC
-        || u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) != VERSION
-        || u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize != dim
-      {
-        store.torn.push(segment);
+    let mut store = VectorStore {
+      root: root.to_path_buf(),
+      dir,
+      dim,
+      rows: HashMap::new(),
+      segments: BTreeMap::new(),
+    };
+    store.refresh()?;
+    Ok(store)
+  }
+
+  /// Read what was added since the last look (by this process or another), and forget the rows of
+  /// segments that are gone. Rows already known are not read again.
+  fn refresh(&mut self) -> std::io::Result<()> {
+    let present = segments_in(&self.dir)?;
+    let gone: Vec<u32> =
+      self.segments.keys().copied().filter(|known| !present.iter().any(|(number, ..)| number == known)).collect();
+    if !gone.is_empty() {
+      self.segments.retain(|number, _| !gone.contains(number));
+      self.rows.retain(|_, (number, _)| !gone.contains(number));
+    }
+    for (number, path, meta) in present {
+      let known = self.segments.get(&number).copied();
+      if known.is_some_and(|scanned| scanned.length == meta.len()) {
         continue;
       }
-      let mut at = HEADER;
-      while at + width <= bytes.len() {
-        let record = &bytes[at..at + width];
-        let (body, sum) = record.split_at(width - 8);
-        if xxh3_64(body) != u64::from_le_bytes(sum.try_into().unwrap_or_default()) {
-          break;
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&body[..32]);
-        store.rows.entry(key).or_insert((segment, at as u64));
-        at += width;
-      }
-      if at != bytes.len() {
-        store.torn.push(segment);
-      }
+      let scanned = self.scan(number, &path, known.map_or(0, |scanned| scanned.valid));
+      self.segments.insert(number, scanned);
     }
-    Ok(store)
+    Ok(())
+  }
+
+  /// Index the valid records of one segment from `from` (the end of what is known of it; 0: its
+  /// header first).
+  fn scan(&mut self, number: u32, path: &Path, from: u64) -> Scanned {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+      file.seek(SeekFrom::Start(from))?;
+      file.read_to_end(&mut bytes)
+    });
+    let length = from + bytes.len() as u64;
+    let mut at = 0;
+    if from == 0 {
+      let header = bytes.get(..HEADER).is_some_and(|h| {
+        h[0..4] == *MAGIC && h[4..8] == VERSION.to_le_bytes() && h[8..12] == (self.dim as u32).to_le_bytes()
+      });
+      if read.is_err() || !header {
+        // Unreadable, foreign or cut short before its header: nothing of it is used or appended to.
+        return Scanned { valid: 0, length: length.max(1) };
+      }
+      at = HEADER;
+    }
+    let width = Self::record_bytes(self.dim);
+    while let Some(record) = bytes.get(at..at + width) {
+      let (body, sum) = record.split_at(width - 8);
+      if xxh3_64(body) != u64::from_le_bytes(sum.try_into().unwrap_or_default()) {
+        break;
+      }
+      let mut key = [0u8; 32];
+      key.copy_from_slice(&body[..32]);
+      self.rows.entry(key).or_insert((number, from + at as u64));
+      at += width;
+    }
+    Scanned { valid: from + at as u64, length }
   }
 
   fn segment_path(&self, segment: u32) -> PathBuf {
@@ -157,7 +233,16 @@ impl VectorStore {
         let &(segment, offset) = self.rows.get(key)?;
         let file = match handles.entry(segment) {
           std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-          std::collections::hash_map::Entry::Vacant(e) => e.insert(File::open(self.segment_path(segment)).ok()?),
+          std::collections::hash_map::Entry::Vacant(e) => {
+            let path = self.segment_path(segment);
+            // Writable where it can be: its time says when it was last used.
+            let file = OpenOptions::new().read(true).write(true).open(&path).or_else(|_| File::open(&path)).ok()?;
+            let used = file.metadata().and_then(|meta| meta.modified()).ok();
+            if used.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > USE_GRAIN) {
+              let _ = file.set_modified(std::time::SystemTime::now());
+            }
+            e.insert(file)
+          }
         };
         file.seek(SeekFrom::Start(offset)).ok()?;
         file.read_exact(&mut buf).ok()?;
@@ -177,13 +262,14 @@ impl VectorStore {
     let lock_file = OpenOptions::new().create(true).truncate(false).write(true).open(self.dir.join("append.lock"))?;
     let mut lock = fd_lock::RwLock::new(lock_file);
     let _guard = lock.write()?;
-    // Re-read the partition under the lock: rows another process appended since our
-    // open are found (and skipped), and the tail segment is the true current one.
-    let reopened = VectorStore::open(&self.root, self.model, self.dim, &self.family)?;
-    self.rows = reopened.rows;
-    self.last = reopened.last;
-    self.torn = reopened.torn;
-    let mut segment = if self.last == 0 || self.torn.contains(&self.last) { self.last + 1 } else { self.last };
+    // Read what another process appended since our last look, under the lock: its rows are
+    // found (and skipped), and the tail segment is the true current one.
+    self.refresh()?;
+    let mut segment = match self.segments.last_key_value() {
+      Some((&last, scanned)) if scanned.valid == scanned.length => last,
+      Some((&last, _)) => last + 1,
+      None => 1,
+    };
     let mut path = self.segment_path(segment);
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
     let mut size = file.metadata()?.len();
@@ -231,7 +317,11 @@ impl VectorStore {
     for (key, at) in &placed {
       self.rows.insert(*key, (segment, *at));
     }
-    self.last = self.last.max(segment);
+    let end = size + out.len() as u64;
+    self.segments.insert(segment, Scanned { valid: end, length: end });
+    if !out.is_empty() && evict(&self.root, max_bytes()).is_ok_and(|removed| removed > 0) {
+      self.refresh()?;
+    }
     Ok(placed.len())
   }
 }
@@ -276,7 +366,7 @@ mod tests {
     drop(file);
     let mut reopened = VectorStore::open(&root, 1, 2, "cpu").unwrap();
     assert_eq!(reopened.len(), 1);
-    assert!(reopened.torn.contains(&1));
+    assert!(reopened.segments[&1].valid < reopened.segments[&1].length);
     reopened.append(&[(b, &[2.0, 2.0])]).unwrap();
     let last = VectorStore::open(&root, 1, 2, "cpu").unwrap();
     assert_eq!(last.len(), 2, "the new row lands in a fresh segment, the torn one keeps its valid prefix");
@@ -310,6 +400,70 @@ mod tests {
     bytes[last] ^= 0xFF;
     fs::write(&seg, bytes).unwrap();
     assert!(store.get_many(&[a])[0].is_none(), "a checksum failure is never served");
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  /// A segment per call: a torn tail makes the next append start a new one.
+  fn tear(store: &VectorStore, segment: u32) {
+    OpenOptions::new().append(true).open(store.segment_path(segment)).unwrap().write_all(&[0xAB; 20]).unwrap();
+  }
+
+  fn age(store: &VectorStore, segment: u32, hours: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+    File::options().write(true).open(store.segment_path(segment)).unwrap().set_modified(then).unwrap();
+  }
+
+  #[test]
+  fn two_writers_find_each_others_rows_without_reading_again() {
+    let root = temp_root("writers");
+    let keys: Vec<Key> = (0..6).map(|i| key_of("r", &i.to_string())).collect();
+    let row = |i: usize| (keys[i], [i as f32, 1.0]);
+    let mut one = VectorStore::open(&root, 1, 2, "cpu").unwrap();
+    let mut two = VectorStore::open(&root, 1, 2, "cpu").unwrap();
+    for i in 0..6 {
+      let writer = if i % 2 == 0 { &mut one } else { &mut two };
+      let (key, vector) = row(i);
+      assert_eq!(writer.append(&[(key, &vector)]).unwrap(), 1);
+      // Everything written before is known to the writer, and not written twice.
+      assert_eq!(writer.len(), i + 1);
+      assert_eq!(writer.append(&[(key, &vector)]).unwrap(), 0);
+    }
+    two.refresh().unwrap();
+    for store in [&one.get_many(&keys[..5]), &two.get_many(&keys[..5])] {
+      assert!(store.iter().enumerate().all(|(i, got)| got.as_deref() == Some(&[i as f32, 1.0][..])));
+    }
+    assert_eq!(VectorStore::open(&root, 1, 2, "cpu").unwrap().len(), 6);
+    let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn past_the_limit_the_segments_unused_for_longest_go() {
+    let root = temp_root("evict");
+    let mut store = VectorStore::open(&root, 1, 2, "cpu").unwrap();
+    let keys: Vec<Key> = (0..4).map(|i| key_of("r", &i.to_string())).collect();
+    for (i, key) in keys.iter().enumerate() {
+      store.append(&[(*key, &[i as f32, 0.0])]).unwrap();
+      tear(&store, i as u32 + 1);
+    }
+    let mut other = VectorStore::open(&root, 2, 2, "cuda").unwrap();
+    other.append(&[(keys[0], &[9.0, 9.0])]).unwrap();
+    for segment in 1..=4 {
+      age(&store, segment, 100 - u64::from(segment));
+    }
+    age(&other, 1, 1000);
+    // The oldest segment is asked for: it is the newest now.
+    assert!(store.get_many(&keys[..1])[0].is_some());
+    let each = fs::metadata(store.segment_path(1)).unwrap().len();
+    assert_eq!(evict(&root, u64::MAX).unwrap(), 0);
+    assert_eq!(evict(&root, each * 4).unwrap(), each, "one segment too many, with the other partition's");
+    assert!(store.get_many(&keys[1..2])[0].is_none(), "the one unused for longest, gone under a reader: a miss");
+    // Nothing a writer may be appending to goes, whatever the limit.
+    assert_eq!(evict(&root, 0).unwrap(), each * 2);
+    let left = |model, family| VectorStore::open(&root, model, 2, family).unwrap().len();
+    assert_eq!((left(1, "cpu"), left(2, "cuda")), (1, 1));
+    // A dropped row is written again when its text comes back.
+    assert_eq!(store.append(&[(keys[1], &[1.0, 0.0])]).unwrap(), 1);
+    assert_eq!(store.get_many(&keys[1..2])[0].as_deref(), Some(&[1.0, 0.0][..]));
     let _ = fs::remove_dir_all(&root);
   }
 }

@@ -535,7 +535,8 @@ embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on 
   portable CPU code. Results do not depend on which built the embeddings.
   `VORPAL_ENCODER_GPU=off` forces CPU. CUDA needs the CUDA 12 or 13 runtime, cuBLAS and
   NVRTC; `VORPAL_CUDA_LIB_DIR` names their directory when the system does not. A long-lived
-  server can also embed queries there with `VORPAL_QUERY_ENCODER=device`.
+  server can also embed queries there with `VORPAL_QUERY_ENCODER=device`. Embeddings are kept for
+  reuse under `~/.vorpal/vectors`, at most 4 GiB (`VORPAL_VECTOR_STORE_MAX_MB`).
 
 Graded retrieval on three corpora with the bundled labelled query sets (`xtask/labels/`:
 54 / 54 / 55 queries across six classes from exact name to paraphrase; every grade cites a

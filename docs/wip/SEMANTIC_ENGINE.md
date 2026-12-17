@@ -503,7 +503,7 @@ or reviewed by that session.
   query reads exactly one immutable generation, with no base/delta merge to get wrong. The
   embedding work, the only expensive part, is already shared through the vector store. To be
   revisited if a kernel-size tree has to serve many workspaces.
-- **Open:** the power-cut test; garbage collection of the vector store (it only grows, by
+- **Open:** the power-cut test (done in milestone 8); garbage collection of the vector store (it only grows, by
   about 3.1 KB per new definition text: 116 revisions of this repository hold 22 549 texts,
   ~70 MB); the workspace lifecycle in Loom (milestone 7).
 
@@ -617,5 +617,24 @@ or reviewed by that session.
   - **A long-lived host needs an allocator that returns memory.** With glibc's, 100 MB were in
     use and 2 GB held after eight agents; with jemalloc, as Vorpal's own binaries have it, the
     process settles at 0.4 GB.
-- **Open:** the power-cut test, garbage collection of the vector store, timings on a quiet
+- **Power cuts (done): `evals/powercut`.** In a VM, the disk is frozen without flushing at every
+  fsync and around every rename of first builds, edits, added, removed and renamed files, warms
+  and seeded copies, and checked as a power cut there would leave it: `CURRENT` names the last
+  acknowledged generation or the next one, every file of it is byte-identical to an undisturbed
+  build, a search answers from it, and the next index and warm end at exactly an undisturbed
+  index. 1 179 cuts, none with damage; 80 kills of the whole VM at random moments, all survived.
+  Two controls show that the test sees what it should: without syncs 305 cuts lose acknowledged
+  work; with only directory syncs up to 119 files of a generation are damaged. The VM must not
+  write back dirty pages by itself, or the checks' own duration hides a missing sync.
+  Not covered: a disk that loses what it has acknowledged, and the vector store, whose torn and
+  corrupt records are unit-tested.
+- **The vector store has a limit (done):** 4 GiB over all models and numeric families, about
+  1.3 million texts (`VORPAL_VECTOR_STORE_MAX_MB`, 0 for none). Past it, whole segments go, the
+  one unused for longest first; a segment counts as used when a row of it is read or written, so
+  the stable code of live projects stays. Segments roll at 64 MiB instead of 1 GiB to make that
+  grain useful. What is dropped costs its embedding again if its text comes back.
+- **Appends no longer read the store again (found on the way):** every batch of 256 re-read and
+  checked all segments under the lock, 0.25 s per batch at 84 000 rows and growing with the
+  store; a writer now reads only what others added since its last look: 0.5 ms at any size.
+- **Open:** timings on a quiet
   machine, and a macOS run (GitHub had no free runner on every attempt since 2026-12-16).
