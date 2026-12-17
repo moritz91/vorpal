@@ -43,6 +43,8 @@ impl Family {
   const SOLIDITY: Family = Family(20);
   const SQL: Family = Family(21);
   const NIX: Family = Family(22);
+  /// Data files: their keys are definitions, but no code's.
+  const DATA: Family = Family(23);
 
   /// The family of the file at `path`, by its extension (ASCII case-insensitive).
   pub fn of_path(path: &str) -> Family {
@@ -61,7 +63,7 @@ impl Family {
       b"rs" => Family::RUST,
       b"py" | b"pyi" | b"pyx" | b"pxd" => Family::PYTHON,
       b"js" | b"jsx" | b"mjs" | b"cjs" | b"ts" | b"tsx" | b"mts" | b"cts" | b"vue" | b"svelte"
-      | b"astro" => Family::JS,
+      | b"astro" | b"html" | b"htm" => Family::JS,
       b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"c++" | b"hpp" | b"hh" | b"hxx" | b"h++"
       | b"ipp" | b"tpp" | b"inl" | b"m" | b"mm" | b"cu" | b"cuh" | b"swift" | b"zig" => Family::C,
       b"java" | b"kt" | b"kts" | b"scala" | b"sc" | b"groovy" => Family::JVM,
@@ -82,8 +84,41 @@ impl Family {
       b"sol" => Family::SOLIDITY,
       b"sql" => Family::SQL,
       b"nix" => Family::NIX,
+      b"json" | b"jsonc" | b"json5" | b"toml" | b"yaml" | b"yml" => Family::DATA,
       _ => Family::UNKNOWN,
     }
+  }
+
+  /// What a call's form rules out in this family: `(a bare call to a method, a call on a value to
+  /// anything but a method, any call to a field)`. Rust's forms say it all; in Python and
+  /// JavaScript `x` of `x.f()` may be a module, and `f` a field holding a function.
+  pub(crate) fn call_forms(self) -> (bool, bool, bool) {
+    match self {
+      Family::RUST => (true, true, true),
+      Family::PYTHON | Family::JS => (true, false, false),
+      _ => (false, false, false),
+    }
+  }
+
+  pub(crate) fn is_python(self) -> bool {
+    self == Family::PYTHON
+  }
+
+  /// Whether `receiver` is one of this language's own modules (`os.pwrite(fd, …)`).
+  pub(crate) fn is_standard_module(self, receiver: &str) -> bool {
+    self == Family::PYTHON && crate::standard_methods::PYTHON_MODULES.binary_search(&receiver).is_ok()
+  }
+
+  /// Whether `name` is a method of this language's own types (`len`, `push`, `map`): on a value of
+  /// unknown type it says nothing about a project's method of that name.
+  pub(crate) fn has_standard_method(self, name: &str) -> bool {
+    let methods = match self {
+      Family::RUST => crate::standard_methods::RUST,
+      Family::JS => crate::standard_methods::JS,
+      Family::PYTHON => crate::standard_methods::PYTHON,
+      _ => return false,
+    };
+    methods.binary_search(&name).is_ok()
   }
 
   /// Whether a reference from a file of this family may bind to a definition of `candidate`'s:
@@ -116,6 +151,10 @@ mod tests {
     for p in ["A.java", "A.kt", "A.scala"] {
       assert_eq!(Family::of_path(p), Family::JVM, "{p}");
     }
+    // A page's scripts are scripts; data files' keys are no code's.
+    assert_eq!(Family::of_path("page.dc.html"), Family::JS);
+    assert!(!Family::JS.admits(Family::of_path("package.json")));
+    assert!(!Family::of_path("ci.yml").admits(Family::PYTHON));
     // Unlisted, no extension, a dotfile's name only, an overlong one: unknown.
     for p in [
       "Makefile",

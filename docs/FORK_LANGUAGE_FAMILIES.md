@@ -9,14 +9,15 @@ other's definitions by plain name:
 | Family | Extensions |
 |---|---|
 | C | `c h cc cpp cxx c++ hpp hh hxx h++ ipp tpp inl m mm cu cuh swift zig` |
-| JavaScript | `js jsx mjs cjs ts tsx mts cts vue svelte astro` |
+| JavaScript | `js jsx mjs cjs ts tsx mts cts vue svelte astro html htm` |
 | JVM | `java kt kts scala sc groovy` |
 | .NET | `cs fs fsi fsx vb` |
 | BEAM | `erl hrl ex exs` |
 
 Every other listed language is a family of its own: Rust, Python (`py pyi pyx pxd`), Go,
 Ruby, PHP, Haskell, OCaml, Lua, Dart, Julia, R, Perl, shell, PowerShell, Solidity, SQL
-and Nix. An extension in no family is *unknown* and restricts nothing, on either side:
+and Nix. Data files (`json jsonc json5 toml yaml yml`) are one family, no code's. See
+[CALL_EVIDENCE.md](CALL_EVIDENCE.md) for what a call itself rules out. An extension in no family is *unknown* and restricts nothing, on either side:
 such a file keeps exactly the candidates it had before.
 
 When every candidate of a name is foreign, the reference has no candidates and is

@@ -17,6 +17,7 @@
 
 mod context;
 mod family;
+mod standard_methods;
 pub use family::Family;
 pub use context::{ContextId, ContextScope, ReferenceContext};
 pub mod intern;
@@ -34,7 +35,7 @@ pub use reach::{
 };
 pub use reference::{RefForm, RefKind, Reference};
 pub use resolver::{
-  ChainReturns, Confidence, MAX_RETAINED_ALTERNATIVES, Resolution, ResolutionGrade, ResolveReason, ResolveStats,
+  ChainReturns, Confidence, MAX_RETAINED_ALTERNATIVES, Resolution, ResolutionGrade, RESOLUTION_RULES_VERSION, ResolveReason, ResolveStats,
   ResolvedEdge, Resolver, UnresolvedEvidence,
   build_include_reach, include_edges, resolve_all, resolve_all_spilled, resolve_all_spilled_into,
   resolve_all_store_into, resolve_batch, seed_import_bindings,
