@@ -598,3 +598,24 @@ or reviewed by that session.
   The first set favours the route by construction; the second doesn't, and the gain holds at
   about half the size. Limits: one repository, 49 commits of one week, and code that is
   unusually well covered (a statement is about the changed code in 43 of the 49).
+
+### Milestone 8 — production qualification
+
+- **Several workspaces at once (done):** up to 16 simulated agents, each with its own index of a
+  3 069-file project (21 697 definitions), editing and asking without pause. Every question was
+  answered, none with another workspace's code. What it found here:
+  - **The warm's BM25 self-probe runs in parallel.** Its 512 searches ran one after the other,
+    2 s of a 3 s refresh. Verdict, evidence line and every file of the index are the same bytes
+    (two corpora compared); a warm takes 1.0 s instead of 2.5 s there, 0.6 s instead of 1.1 s on
+    this repository's crates.
+  - **The process keeps one open index per root.** A newer generation replaces the one before
+    it, and `close_index` closes a root whose workspace has ended. Before, up to eight stayed
+    open whoever still needed them.
+  - **Embedding Vorpal in a debug build needs `debug-assertions = false` for its crates.**
+    `vorpal-core` checks on every adopted node that it belongs to the tree, by walking up to the
+    root: 109 s instead of 2 s for a 6.8 MB source file. Release builds never had it.
+  - **A long-lived host needs an allocator that returns memory.** With glibc's, 100 MB were in
+    use and 2 GB held after eight agents; with jemalloc, as Vorpal's own binaries have it, the
+    process settles at 0.4 GB.
+- **Open:** the power-cut test, garbage collection of the vector store, timings on a quiet
+  machine, and a macOS run (GitHub had no free runner on every attempt since 2026-12-16).
