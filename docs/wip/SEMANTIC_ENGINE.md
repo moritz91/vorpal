@@ -573,3 +573,28 @@ or reviewed by that session.
 - **Open:** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
   should be the faster one (no host round trips), but this machine has no `wgpu` adapter to
   measure that on.
+- **cuVS stays deferred** per the decision above; nothing in milestones 6 and 7 so far needs it.
+
+### Milestones 6 and 7 — recorded knowledge, Loom
+
+- **An index for every agent's copy and one context tool in Loom (live 2026-12-17).** Loom's
+  `knowledge_context` answers from the agent's own copy, uncommitted edits included, through
+  `seed_index_root`, `build_index_from` and `context_pack_for` (`ContextFocus`: definitions,
+  files, words). After an edit the index follows in 0.8 s on Loom and 2.9 s on this
+  repository; an answer takes 2 to 20 ms.
+- **Named definitions are packed first, source before anything around them,** cut at a line to an
+  equal share of the budget where they don't all fit. Before, smaller neighbours could take the
+  room and leave the definition asked for as a signature.
+- **Recorded statements lead to code better than the question's words do.** Loom ranks the
+  statements that match a question and puts the definitions the first 7 are about ahead of the
+  hits for its words. Measured on its own code, lexical tiers only, statements ranked by BM25
+  alone (Loom adds a learned tier), counting questions whose definition is in the first 10:
+
+  | questions | n | words | statements first, then words | difference, 95 % interval |
+  |---|---|---|---|---|
+  | written from the statements | 111 | 41 | 75 | +0.22 to +0.40 |
+  | commit messages, asked of code and statements as they were before the commit | 49 | 21 | 29 | +0.06 to +0.29 |
+
+  The first set favours the route by construction; the second doesn't, and the gain holds at
+  about half the size. Limits: one repository, 49 commits of one week, and code that is
+  unusually well covered (a statement is about the changed code in 43 of the 49).
