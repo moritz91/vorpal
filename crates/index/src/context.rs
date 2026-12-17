@@ -10,7 +10,9 @@
 //! presented as a relation here: `similar` items come only from the graph's MinHash
 //! `SIMILAR_TO` edges (measured token-shingle overlap).
 //!
-//! Packing is greedy by value per token: every candidate first enters as a one-line
+//! Definitions named in the focus are packed first, signature and source, the source cut to an
+//! equal share of the budget where they don't all fit: they are what was asked for. The rest is
+//! greedy by value per token: every candidate first enters as a one-line
 //! signature (value order), then the most valuable are upgraded to their source while the
 //! budget lasts. Values: a named definition = 1; the `r`-th most used definition of a named
 //! file = 0.5/(1+r/4); anchor at fused rank `r` = 1/(1+r); a related item = its anchor's
@@ -41,6 +43,11 @@ const BODY_BYTES: usize = 2400;
 /// a larger budget widens the search, not only the bodies.
 const ANCHORS: usize = 20;
 const TOKENS_PER_EXTRA_ANCHOR: usize = 200;
+/// The value of a definition the caller names: the most a search hit can have, and more than
+/// anything else a name brings in.
+const NAMED_VALUE: f32 = 1.0;
+/// A named definition's source is not cut below this; it then stays a signature.
+const SHORTEST_CUT: usize = 160;
 
 /// What a context is wanted for. Any part may be empty; with only `text` it is a question in
 /// words.
@@ -117,6 +124,21 @@ fn line_of(bytes: &[u8], offset: usize) -> u32 {
   1 + bytes[..offset.min(bytes.len())].iter().filter(|&&b| b == b'\n').count() as u32
 }
 
+/// `source` in at most `bytes`, cut after a whole line where one fits; `None` where the cut would
+/// leave less than [`SHORTEST_CUT`].
+fn cut_to(source: String, bytes: usize) -> Option<String> {
+  const MARK: &str = "\n…";
+  if source.len() <= bytes {
+    return Some(source);
+  }
+  let mut end = bytes.checked_sub(MARK.len()).filter(|&end| end >= SHORTEST_CUT)?;
+  while !source.is_char_boundary(end) {
+    end -= 1;
+  }
+  let end = source[..end].rfind('\n').filter(|&line| line >= SHORTEST_CUT).unwrap_or(end);
+  Some(format!("{}{MARK}", &source[..end]))
+}
+
 impl Searcher {
   /// The context pack for a task in words (see the module doc).
   pub fn context(
@@ -143,7 +165,7 @@ impl Searcher {
       if nodes.is_empty() {
         unresolved.push(eid.clone());
       }
-      named.extend(nodes.iter().map(|node| (node.raw(), 1.0, "named".to_string())));
+      named.extend(nodes.iter().map(|node| (node.raw(), NAMED_VALUE, "named".to_string())));
     }
     if focus.paths.is_empty() {
       return (named, unresolved, capped);
@@ -195,6 +217,8 @@ impl Searcher {
       }
     };
     let (named, unresolved, capped) = self.named_anchors(focus, is_row);
+    let asked: std::collections::HashSet<u64> =
+      named.iter().filter(|(_, value, _)| *value == NAMED_VALUE).map(|&(id, ..)| id).collect();
     let mut anchors: Vec<(u64, f32)> = hits
       .iter()
       .enumerate()
@@ -292,33 +316,40 @@ impl Searcher {
     }
     candidates.sort_by(|a, b| b.value.total_cmp(&a.value).then(a.node.id.cmp(&b.node.id)));
 
-    // Pass 1: signatures in value order. Pass 2: upgrade to source in value order.
+    let (named, related): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|item| asked.contains(&item.node.id));
     let mut used = 0usize;
     let mut chosen: Vec<ContextItem> = Vec::new();
     let mut omitted = capped;
-    for item in candidates {
-      if used + item.tokens <= budget_tokens {
-        used += item.tokens;
-        chosen.push(item);
-      } else {
-        omitted += 1;
-      }
-    }
-    let mut upgraded: Vec<bool> = vec![false; chosen.len()];
-    for (i, item) in chosen.iter().enumerate() {
-      if let Some(source) = &item.source {
-        let extra = source.len().div_ceil(4);
-        if used + extra <= budget_tokens {
-          used += extra;
-          upgraded[i] = true;
+    let mut enter = |items: Vec<ContextItem>, chosen: &mut Vec<ContextItem>, used: &mut usize| {
+      for item in items {
+        if *used + item.tokens <= budget_tokens {
+          *used += item.tokens;
+          chosen.push(item);
+        } else {
+          omitted += 1;
         }
       }
+    };
+    // What was asked for: every signature, then the sources, each with an equal share of what is
+    // left (what a short one leaves goes to those after it).
+    enter(named, &mut chosen, &mut used);
+    let asked_for = chosen.len();
+    for (i, item) in chosen.iter_mut().enumerate() {
+      let share = (budget_tokens - used) / (asked_for - i);
+      item.source = item.source.take().and_then(|source| cut_to(source, share * 4));
+      let extra = item.source.as_ref().map_or(0, |source| source.len().div_ceil(4));
+      used += extra;
+      item.tokens += extra;
     }
-    for (item, keep) in chosen.iter_mut().zip(&upgraded) {
-      if !keep {
-        item.source = None;
+    // Around it: signatures in value order, then upgrades to source in value order.
+    enter(related, &mut chosen, &mut used);
+    for item in &mut chosen[asked_for..] {
+      let extra = item.source.as_ref().map_or(0, |source| source.len().div_ceil(4));
+      if used + extra <= budget_tokens {
+        used += extra;
+        item.tokens += extra;
       } else {
-        item.tokens += item.source.as_ref().map_or(0, |s| s.len().div_ceil(4));
+        item.source = None;
       }
     }
     // Present anchors in rank order, each followed by its related items.
