@@ -209,6 +209,69 @@ id: ts-top-level-arrow-function
 language: TypeScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -223,7 +286,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -233,6 +296,69 @@ id: ts-top-level-const
 language: TypeScript
 role: item
 symbolType: constant
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -252,7 +378,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^const\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -262,6 +388,69 @@ id: ts-top-level-const-typed
 language: TypeScript
 role: item
 symbolType: constant
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - pattern:
@@ -275,7 +464,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -285,6 +474,69 @@ id: ts-top-level-let-uninitialized
 language: TypeScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -301,7 +553,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -311,6 +563,69 @@ id: ts-top-level-let
 language: TypeScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -330,7 +645,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -340,6 +655,69 @@ id: ts-top-level-let-typed
 language: TypeScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - any:
@@ -354,7 +732,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -655,6 +1033,69 @@ id: tsx-top-level-arrow-function
 language: Tsx
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -669,7 +1110,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -679,6 +1120,69 @@ id: tsx-top-level-const
 language: Tsx
 role: item
 symbolType: constant
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -698,7 +1202,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^const\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -708,6 +1212,69 @@ id: tsx-top-level-const-typed
 language: Tsx
 role: item
 symbolType: constant
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - pattern:
@@ -721,7 +1288,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -731,6 +1298,69 @@ id: tsx-top-level-let-uninitialized
 language: Tsx
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -747,7 +1377,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -757,6 +1387,69 @@ id: tsx-top-level-let
 language: Tsx
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -776,7 +1469,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -786,6 +1479,69 @@ id: tsx-top-level-let-typed
 language: Tsx
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - any:
@@ -800,7 +1556,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -1136,6 +1892,69 @@ id: ts-top-level-var-arrow-function
 language: TypeScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -1150,7 +1969,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -1160,6 +1979,69 @@ id: ts-top-level-var
 language: TypeScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -1175,7 +2057,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -1261,6 +2143,69 @@ id: tsx-top-level-var-arrow-function
 language: Tsx
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -1275,7 +2220,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -1285,6 +2230,69 @@ id: tsx-top-level-var
 language: Tsx
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -1300,7 +2308,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME

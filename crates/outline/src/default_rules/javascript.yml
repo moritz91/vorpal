@@ -53,6 +53,69 @@ id: js-function
 language: JavaScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: function_declaration
@@ -60,7 +123,7 @@ rule:
         field: name
         pattern: $NAME
     - inside:
-        kind: program
+        matches: file-scope
         stopBy: neighbor
 name: $NAME
 isExported: false
@@ -84,6 +147,69 @@ id: js-generator-function
 language: JavaScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: generator_function_declaration
@@ -91,7 +217,7 @@ rule:
         field: name
         pattern: $NAME
     - inside:
-        kind: program
+        matches: file-scope
         stopBy: neighbor
 name: $NAME
 isExported: false
@@ -115,6 +241,69 @@ id: js-class
 language: JavaScript
 role: item
 symbolType: class
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: class_declaration
@@ -122,7 +311,7 @@ rule:
         field: name
         pattern: $NAME
     - inside:
-        kind: program
+        matches: file-scope
         stopBy: neighbor
 name: $NAME
 isExported: false
@@ -149,6 +338,69 @@ id: js-top-level-arrow-function
 language: JavaScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -163,7 +415,7 @@ rule:
         all:
           - kind: lexical_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -173,6 +425,69 @@ id: js-top-level-const
 language: JavaScript
 role: item
 symbolType: constant
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -192,7 +507,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^const\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -202,6 +517,69 @@ id: js-top-level-let-uninitialized
 language: JavaScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -218,7 +596,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -228,6 +606,69 @@ id: js-top-level-let
 language: JavaScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -247,7 +688,7 @@ rule:
           - kind: lexical_declaration
           - regex: '^let\b'
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -257,6 +698,69 @@ id: js-top-level-var-arrow-function
 language: JavaScript
 role: item
 symbolType: function
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -271,7 +775,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME
@@ -281,6 +785,69 @@ id: js-top-level-var
 language: JavaScript
 role: item
 symbolType: variable
+utils:
+  # The file itself, or the body of a function it consists of calling: (function () { … })(),
+  # (() => { … })(), !function () { … }(), (function () { … }).call(this); or the module that
+  # such a function is given: (function (root, factory) { … })(this, function () { … }).
+  file-scope:
+    any:
+      - kind: program
+      - kind: statement_block
+        inside:
+          stopBy: neighbor
+          all:
+            - any:
+                - kind: function_expression
+                - kind: arrow_function
+            - any:
+                - inside:
+                    matches: file-call
+                    field: function
+                    stopBy: neighbor
+                - inside:
+                    kind: parenthesized_expression
+                    stopBy: neighbor
+                    any:
+                      - inside:
+                          matches: file-call
+                          field: function
+                          stopBy: neighbor
+                      - inside:
+                          kind: member_expression
+                          field: object
+                          stopBy: neighbor
+                          inside:
+                            matches: file-call
+                            field: function
+                            stopBy: neighbor
+                - inside:
+                    kind: arguments
+                    stopBy: neighbor
+                    inside:
+                      matches: file-call
+                      stopBy: neighbor
+                      has:
+                        field: function
+                        any:
+                          - kind: function_expression
+                          - kind: parenthesized_expression
+                            has:
+                              any:
+                                - kind: function_expression
+                                - kind: arrow_function
+  file-call:
+    kind: call_expression
+    inside:
+      kind: expression_statement
+      stopBy:
+        not:
+          any:
+            - kind: parenthesized_expression
+            - kind: unary_expression
+            - kind: await_expression
+      inside:
+        kind: program
+        stopBy: neighbor
 rule:
   all:
     - kind: variable_declarator
@@ -296,7 +863,7 @@ rule:
         all:
           - kind: variable_declaration
           - inside:
-              kind: program
+              matches: file-scope
               stopBy: neighbor
         stopBy: neighbor
 name: $NAME

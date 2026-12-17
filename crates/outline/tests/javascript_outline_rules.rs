@@ -101,3 +101,48 @@ export class Service {
 "#,
   );
 }
+
+const WRAPPED: &str = r#"
+(function () {
+  'use strict';
+  const LIMIT = 3;
+  const helper = (x) => x + LIMIT;
+  function run() {
+    function inner() {}
+    return helper(1);
+  }
+  class Box { open() {} }
+  on('click', function () { function handler() {} });
+  (function () { function deeper() {} })();
+})();
+(() => { function inArrow() {} })();
+(async () => { async function inAsync() {} })();
+!function (root) { function afterBang() {} }(this);
+(function () { function withThis() {} }).call(this);
+(function (w) { function calledInside() {} }(window));
+(function (root, factory) { root.api = factory(); })(this, function () { function inModule() {} });
+setup(() => { function callback() {} });
+setup((function () { function argument() {} }));
+const api = (function () { function inValue() {} return {}; })();
+"#;
+
+/// A file that is one call of a function has its definitions in that function; those of a callback,
+/// or of a function inside a function, stay out.
+#[test]
+fn a_file_wrapped_in_a_function_has_its_definitions() {
+  let expected = r#"
+- Constant item private LIMIT
+- Function item private helper
+- Function item private run
+- Class item private Box
+  - Method public open
+- Function item private inArrow
+- Function item private inAsync
+- Function item private afterBang
+- Function item private withThis
+- Function item private calledInside
+- Function item private inModule
+- Constant item private api
+"#;
+  common::assert_outline_snapshot(SupportLang::JavaScript, JAVASCRIPT_RULES, WRAPPED, expected);
+}
