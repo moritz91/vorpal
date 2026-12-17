@@ -614,9 +614,12 @@ fn build_index_inner(
     swept
   };
   extractor.validate_cpp_context_manifest(manifest.entries().iter().map(|entry| Path::new(&entry.path))).map_err(io::Error::other)?;
-  manifest.set_grammar_stamp(vorpal_ingest::extraction_identity(
-    vorpal_ingest::global_grammar_stamp(),
-    rules_digest,
+  // What was extracted, and the rules that link it: an index made by others is not reused, and
+  // nothing incremental starts from it. Its cached extractions are.
+  let extraction = vorpal_ingest::extraction_identity(vorpal_ingest::global_grammar_stamp(), rules_digest);
+  manifest.set_grammar_stamp(xxhash_rust::xxh3::xxh3_64_with_seed(
+    &extraction.to_le_bytes(),
+    vorpal_ingest::RESOLUTION_RULES_VERSION,
   ));
   // Phase-4 identity gate (P4.0): every file's tree-relative path must map to a unique
   // 64-bit file key — the bucketed format keys storage by it. O(files) on every build,

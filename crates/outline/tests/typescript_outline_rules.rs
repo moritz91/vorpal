@@ -187,3 +187,28 @@ export interface Parser {
 "#,
   );
 }
+
+/// As in JavaScript (`a_file_wrapped_in_a_function_has_its_definitions`), in both dialects.
+/// A named function is an item here wherever it isn't inside another; its constants are not.
+#[test]
+fn a_file_wrapped_in_a_function_has_its_definitions() {
+  for lang in [SupportLang::TypeScript, SupportLang::Tsx] {
+    common::assert_outline_snapshot(
+      lang,
+      TYPESCRIPT_RULES,
+      r#"
+(function (w: Window) {
+  const limit: number = 3;
+  const helper = (x: number): number => x + limit;
+  function run(): void { function inner() {} }
+})(window);
+setup(() => { const callback = () => 1; });
+"#,
+      r#"
+- Constant item private limit
+- Function item private helper
+- Function item private run
+"#,
+    );
+  }
+}

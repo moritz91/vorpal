@@ -7,6 +7,11 @@ use crate::reach::IncludeReach;
 use crate::reference::{RefForm, RefKind, Reference};
 use crate::table::{Symbol, SymbolTable};
 
+/// The version of the rules below, part of every index's identity: an index linked by other rules
+/// is linked again, from its cached extractions, though no file changed. Raise it with any change
+/// to which target a reference gets, or how it is graded.
+pub const RESOLUTION_RULES_VERSION: u64 = 2;
+
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Confidence(pub u8);
@@ -113,6 +118,9 @@ pub enum ResolveReason {
   /// Chained-call typing (G-M5): the receiver was bound from a call whose callee's declared
   /// return type uniquely narrowed the candidates (`let x = make(); x.render()`).
   ReceiverChained = 14,
+  /// A method the language's own types have too (`get`), called on a receiver named like the one
+  /// type here that defines it (`store.get()`, `Store`): a hint, so approximate.
+  ReceiverNamed = 15,
 }
 
 impl ResolveReason {
@@ -132,6 +140,7 @@ impl ResolveReason {
       12 => Self::ReceiverFieldTyped,
       13 => Self::ReceiverTypedTie,
       14 => Self::ReceiverChained,
+      15 => Self::ReceiverNamed,
       _ => Self::None,
     }
   }
@@ -154,6 +163,7 @@ impl ResolveReason {
       Self::ReceiverFieldTyped => "receiver-field-typed",
       Self::ReceiverTypedTie => "receiver-typed-tie",
       Self::ReceiverChained => "receiver-chained",
+      Self::ReceiverNamed => "receiver-named",
     }
   }
 }
@@ -415,8 +425,23 @@ impl Resolver {
     // The common case, every candidate admitted, filters nothing and copies nothing.
     let from_family = crate::Family::of_path(interner.text_of(reference.from_path));
     let call = reference.kind == RefKind::Call;
+    // The form of a call rules targets out (`Family::call_forms`). In Rust a call on a value
+    // (`x.len()`) is only ever a method's, one by its bare name (`len(x)`) anything but, and none
+    // is a field's, whose value is called as `(x.f)()`.
+    let on_value = call && matches!(reference.form, RefForm::Method | RefForm::MethodHinted);
+    let (no_bare_method, only_methods, no_field) = if call { from_family.call_forms() } else { (false, false, false) };
+    // A framework's route names its handler, a method beside it, by the bare name.
+    let no_bare_method =
+      |s: &Symbol<'i>| no_bare_method && (from_family.call_forms().1 || s.path != reference.from_path);
+    let bare = reference.form == RefForm::Bare && reference.qualifier.is_none();
     let admitted = |s: &Symbol<'i>| {
-      from_family.admits(s.family) && !(call && matches!(s.kind, SymbolKind::Module | SymbolKind::Package))
+      from_family.admits(s.family)
+        && !(call && matches!(s.kind, SymbolKind::Module | SymbolKind::Package))
+        && match s.kind {
+          SymbolKind::Method => !(bare && no_bare_method(s)),
+          SymbolKind::Field | SymbolKind::Property => !(no_field || bare && from_family.is_python() && no_bare_method(s)),
+          _ => !(only_methods && on_value),
+        }
     };
     let candidates: &[Symbol<'i>] = if candidates.iter().all(admitted) {
       candidates
@@ -588,10 +613,39 @@ impl Resolver {
       }
     }
 
+    // A call on a value that nothing above could type: where the language's own types have a
+    // method of that name, the name is no evidence for the project's (`x.len()`), nor is it on one
+    // of the language's modules (`os.pwrite`). A receiver named like the owner is a hint
+    // (`store.get(id)` and `Store::get`), and graded as one: `rows.len()` is rarely `Rows::len`.
+    let receiver = reference.qualifier.map(|receiver| interner.text_of(receiver));
+    if on_value
+      && (from_family.has_standard_method(interner.text_of(reference.name))
+        || receiver.is_some_and(|receiver| from_family.is_standard_module(receiver)))
+    {
+      refined.clear();
+      if let Some(receiver) = receiver {
+        refined.extend(
+          candidates.iter().filter(|s| s.owner.is_some_and(|o| names_its_type(receiver, interner.text_of(o)))).copied(),
+        );
+      }
+      let target = match refined.as_slice() {
+        [only] => Some(only.id),
+        _ => None,
+      };
+      return Resolution {
+        target,
+        edge,
+        confidence: if target.is_some() { Confidence::AMBIGUOUS } else { Confidence::NONE },
+        candidates: candidates.len(),
+        reason: if target.is_some() { ResolveReason::ReceiverNamed } else { ResolveReason::None },
+        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      };
+    }
+
     // Bare names may take a labeled approximate pick on a tie; member accesses on untyped
     // values (hinted or not) carry no proof beyond the name, so only a unique match binds.
     let guess_on_tie = !matches!(reference.form, RefForm::Method | RefForm::MethodHinted);
-    finish(
+    let found = finish(
       table,
       interner,
       candidates,
@@ -602,8 +656,21 @@ impl Resolver {
       false,
       local,
       visible,
-    )
+    );
+    // A wrapper (`fn len(&self) { self.inner.len() }`) calls its field's method, not itself; a
+    // method that does call itself says so (`self.len()`, resolved above).
+    if on_value && found.target == Some(reference.from) {
+      return Resolution { target: None, confidence: Confidence::NONE, reason: ResolveReason::None, alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0), ..found };
+    }
+    found
   }
+}
+
+/// Whether a variable named `receiver` says it holds a `type_name`: the same words, however they
+/// are joined (`event_log`, `eventLog` and `EventLog`).
+fn names_its_type(receiver: &str, type_name: &str) -> bool {
+  let letters = |text: &str| -> Vec<u8> { text.bytes().filter(|b| *b != b'_').map(|b| b.to_ascii_lowercase()).collect() };
+  receiver.len() > 2 && receiver != type_name && letters(receiver) == letters(type_name)
 }
 
 fn prefer_cpp_body(symbols: &mut Vec<Symbol<'_>>) -> bool {
@@ -1410,7 +1477,7 @@ mod tests {
   fn symbol(id: u64, path: &str, exported: bool, owner: Option<&str>) -> Symbol<'static> {
     Symbol {
       id: NodeId::new(id),
-      kind: SymbolKind::Function,
+      kind: if owner.is_some() { SymbolKind::Method } else { SymbolKind::Function },
       path: itn().intern(path),
       exported,
       family: crate::Family::of_path(path),
@@ -1681,31 +1748,114 @@ mod tests {
   #[test]
   fn method_form_requires_a_unique_visible_candidate() {
     let mut table = SymbolTable::new();
-    table.insert(itn(), "map", symbol(1, "a.rs", true, Some("Chart")));
-    table.insert(itn(), "map", symbol(2, "b.rs", true, Some("Grid")));
+    table.insert(itn(), "plot", symbol(1, "a.rs", true, Some("Chart")));
+    table.insert(itn(), "plot", symbol(2, "b.rs", true, Some("Grid")));
 
-    // `x.map()` with two visible candidates: no edge, counted as masked.
+    // `x.plot()` with two visible candidates: no edge, counted as masked.
     table.finalize();
     let r =
-      Resolver::new().resolve(itn(), &table, &call("map", "c.rs").with_form(RefForm::Method), None);
+      Resolver::new().resolve(itn(), &table, &call("plot", "c.rs").with_form(RefForm::Method), None);
     assert_eq!(r.target, None);
 
-    // Bare `map()` keeps the labeled approximate pick.
-    let r = Resolver::new().resolve(itn(), &table, &call("map", "c.rs"), None);
+    // A bare call among functions keeps the labeled approximate pick.
+    let mut functions = SymbolTable::new();
+    functions.insert(itn(), "plot", symbol(1, "a.rs", true, None));
+    functions.insert(itn(), "plot", symbol(2, "b.rs", true, None));
+    functions.finalize();
+    let r = Resolver::new().resolve(itn(), &functions, &call("plot", "c.rs"), None);
     assert_eq!(r.target, Some(NodeId::new(1)));
     assert_eq!(r.confidence, Confidence::AMBIGUOUS);
 
     // A unique candidate binds for methods too.
     let mut unique = SymbolTable::new();
-    unique.insert(itn(), "map", symbol(7, "a.rs", true, Some("Chart")));
+    unique.insert(itn(), "plot", symbol(7, "a.rs", true, Some("Chart")));
     unique.finalize();
     let r = Resolver::new().resolve(
       itn(),
       &unique,
-      &call("map", "c.rs").with_form(RefForm::Method),
+      &call("plot", "c.rs").with_form(RefForm::Method),
       None,
     );
     assert_eq!(r.target, Some(NodeId::new(7)));
+  }
+
+  fn resolved(defined: &[(&str, Symbol<'static>)], reference: Reference<'static>) -> (Option<u64>, ResolutionGrade, usize) {
+    let mut table = SymbolTable::new();
+    for (name, symbol) in defined {
+      table.insert(itn(), name, *symbol);
+    }
+    table.finalize();
+    let r = Resolver::new().resolve(itn(), &table, &reference, None);
+    (r.target.map(|id| id.raw()), r.confidence.grade(), r.candidates)
+  }
+
+  fn on(receiver: Option<&str>, name: &str, from_path: &str) -> Reference<'static> {
+    match receiver {
+      Some(receiver) => call(name, from_path).with_qualifier(itn(), Some(receiver.into())).with_form(RefForm::MethodHinted),
+      None => call(name, from_path).with_form(RefForm::Method),
+    }
+  }
+
+  #[test]
+  fn the_form_of_a_call_rules_targets_out() {
+    let none = (None, ResolutionGrade::Unresolved, 0);
+    let (method, function) = (symbol(1, "a.rs", true, Some("Chart")), symbol(1, "a.rs", true, None));
+    let field = Symbol { kind: SymbolKind::Field, ..method };
+    // Rust: `x.plot()` is a method's, `plot()` is none's, and a field is never called by name.
+    assert_eq!(resolved(&[("plot", function)], on(None, "plot", "c.rs")), none);
+    assert_eq!(resolved(&[("plot", field)], on(None, "plot", "c.rs")), none);
+    assert_eq!(resolved(&[("plot", field)], call("plot", "c.rs")), none);
+    assert_eq!(resolved(&[("plot", method)], call("plot", "c.rs")), none);
+    assert_eq!(resolved(&[("plot", method)], on(None, "plot", "c.rs")).0, Some(1));
+    assert_eq!(resolved(&[("plot", function)], call("plot", "c.rs")).0, Some(1));
+    // Elsewhere `x` may be a module and `plot` a field holding a function...
+    let (method, function) = (symbol(1, "a.py", true, Some("Chart")), symbol(1, "a.py", true, None));
+    assert_eq!(resolved(&[("plot", function)], on(Some("charts"), "plot", "c.py")).0, Some(1));
+    let held = Symbol { kind: SymbolKind::Property, ..symbol(1, "a.js", true, Some("charts")) };
+    assert_eq!(resolved(&[("plot", held)], on(None, "plot", "c.js")).0, Some(1));
+    // ...but a bare call is another file's method in neither. Beside it, it may name a handler.
+    assert_eq!(resolved(&[("plot", method)], call("plot", "c.py")), none);
+    assert_eq!(resolved(&[("plot", method)], call("plot", "a.py")).0, Some(1));
+  }
+
+  #[test]
+  fn a_standard_methods_name_is_no_evidence_on_an_unknown_value() {
+    let masked = (None, ResolutionGrade::Unresolved, 1);
+    let len = symbol(1, "a.rs", true, Some("EventLog"));
+    for from in ["c.rs", "a.rs"] {
+      assert_eq!(resolved(&[("len", len)], on(None, "len", from)), masked, "in {from}");
+      assert_eq!(resolved(&[("len", len)], on(Some("rows"), "len", from)), masked, "in {from}");
+    }
+    // A receiver named like the type is a hint, its type proven is proof.
+    assert_eq!(resolved(&[("len", len)], on(Some("event_log"), "len", "c.rs")).0, Some(1));
+    assert_eq!(resolved(&[("len", len)], on(Some("event_log"), "len", "c.rs")).1, ResolutionGrade::Heuristic);
+    assert_eq!(resolved(&[("len", len)], on(Some("EventLog"), "len", "c.rs")).1, ResolutionGrade::Constrained);
+    // Each language has its own: `push` is JavaScript's and Rust's, not Python's.
+    let push = |path| symbol(1, path, true, Some("Queue"));
+    assert_eq!(resolved(&[("push", push("a.js"))], on(None, "push", "c.js")), masked);
+    assert_eq!(resolved(&[("push", push("a.py"))], on(None, "push", "c.py")).0, Some(1));
+    // Python's modules: `os.pwrite` is nobody else's.
+    let pwrite = symbol(1, "a.py", true, None);
+    assert_eq!(resolved(&[("pwrite", pwrite)], on(Some("os"), "pwrite", "a.py")), masked);
+    assert_eq!(resolved(&[("pwrite", pwrite)], on(Some("disk"), "pwrite", "a.py")).0, Some(1));
+  }
+
+  #[test]
+  fn a_wrapper_does_not_call_itself() {
+    // `fn depth(&self) { self.inner.depth() }`, the reference's own node being the definition.
+    let depth = symbol(0, "a.rs", true, Some("Wrapper"));
+    assert_eq!(resolved(&[("depth", depth)], on(None, "depth", "a.rs")).0, None);
+    let other = symbol(1, "a.rs", true, Some("Inner"));
+    assert_eq!(resolved(&[("depth", other)], on(None, "depth", "a.rs")).0, Some(1));
+  }
+
+  #[test]
+  fn the_standard_lists_are_sorted_for_their_search() {
+    for (family, name) in [("a.rs", "unwrap"), ("a.js", "forEach"), ("a.html", "querySelector"), ("a.py", "items")] {
+      assert!(crate::Family::of_path(family).has_standard_method(name), "{name}");
+    }
+    use crate::standard_methods::{JS, PYTHON, PYTHON_MODULES, RUST};
+    assert!([JS, PYTHON, PYTHON_MODULES, RUST].iter().all(|list| list.is_sorted()));
   }
 
   #[test]

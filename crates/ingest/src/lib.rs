@@ -182,7 +182,7 @@ pub use product::{
 };
 pub use vorpal_kg::{Kg, KgWriter, NodeDef, NodeId, SymbolKind};
 pub use vorpal_resolve::{
-  Confidence, RefKind, Reference, ResolutionGrade, ResolveReason, ResolveStats, Resolver, REACH_GRAPH_FILE, ReachGraph,
+  Confidence, RefKind, Reference, ResolutionGrade, RESOLUTION_RULES_VERSION, ResolveReason, ResolveStats, Resolver, REACH_GRAPH_FILE, ReachGraph,
 };
 pub use vorpal_resolve::Interner;
 
