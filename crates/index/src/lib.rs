@@ -6533,57 +6533,52 @@ impl Searcher {
       .collect();
     order.sort_unstable();
     let filter = SearchFilter::default();
-    let mut probes = 0usize;
-    let mut wins = 0usize;
-    let mut losses = 0usize;
-    let (mut mean_on, mut mean_off) = (0.0f64, 0.0f64);
-    for &(_, id) in &order {
-      if probes == probe_target {
-        break;
-      }
-      let Some(view) = kg.node(NodeId::new(id)) else {
-        continue;
-      };
-      if view.kind == vorpal_kg::SymbolKind::Import {
-        continue;
-      }
-      let tokens = tokenize(view.name);
-      let mut distinct = tokens.clone();
-      distinct.sort_unstable();
-      distinct.dedup();
-      if distinct.len() < 3 {
-        continue;
-      }
-      let take = 2 + (probes & 1);
-      let query = tokens
-        .iter()
-        .take(take)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
-      // Both fusions PAIRED from one channel computation.
-      let channels =
-        self.channel_lists_with_bm25(&query, rerank_pool(CUTOFF), &filter, true, None, None)?;
-      let base = vec![channels.named, channels.semantic, channels.by_degree];
-      let rank_of = |lists: &[Vec<u64>]| -> f64 {
-        rrf_fuse_explained(lists, CUTOFF)
-          .iter()
-          .position(|hit| hit.0 == id)
-          .map_or(0.0, |rank| 1.0 / (rank as f64 + 1.0))
-      };
-      let rr_off = rank_of(&base);
-      let mut with_bm25 = base;
-      with_bm25.push(channels.bm25);
-      let rr_on = rank_of(&with_bm25);
-      mean_on += rr_on;
-      mean_off += rr_off;
-      if rr_on > rr_off {
-        wins += 1;
-      } else if rr_on < rr_off {
-        losses += 1;
-      }
-      probes += 1;
-    }
+    // The probes, in their seeded order: the first `probe_target` eligible nodes.
+    let chosen: Vec<(u64, String)> = order
+      .iter()
+      .filter_map(|&(_, id)| {
+        let view = kg.node(NodeId::new(id))?;
+        if view.kind == vorpal_kg::SymbolKind::Import {
+          return None;
+        }
+        let tokens = tokenize(view.name);
+        let distinct: std::collections::HashSet<&String> = tokens.iter().collect();
+        (distinct.len() >= 3).then_some((id, tokens))
+      })
+      .take(probe_target)
+      .enumerate()
+      .map(|(probe, (id, tokens))| (id, tokens[..tokens.len().min(2 + (probe & 1))].join(" ")))
+      .collect();
+    // Each probe is a search of its own, so they run in parallel; the reciprocal ranks are
+    // summed in probe order, which keeps the verdict and its evidence line the same bits.
+    let ranks: Vec<(f64, f64)> = {
+      use rayon::prelude::*;
+      chosen
+        .par_iter()
+        .map(|(id, query)| {
+          // Both fusions PAIRED from one channel computation.
+          let channels = self
+            .channel_lists_with_bm25(query, rerank_pool(CUTOFF), &filter, true, None, None)
+            .map_err(|error| error.to_string())?;
+          let base = vec![channels.named, channels.semantic, channels.by_degree];
+          let rank_of = |lists: &[Vec<u64>]| -> f64 {
+            rrf_fuse_explained(lists, CUTOFF)
+              .iter()
+              .position(|hit| hit.0 == *id)
+              .map_or(0.0, |rank| 1.0 / (rank as f64 + 1.0))
+          };
+          let rr_off = rank_of(&base);
+          let mut with_bm25 = base;
+          with_bm25.push(channels.bm25);
+          Ok((rank_of(&with_bm25), rr_off))
+        })
+        .collect::<Result<_, String>>()?
+    };
+    let probes = ranks.len();
+    let wins = ranks.iter().filter(|(on, off)| on > off).count();
+    let losses = ranks.iter().filter(|(on, off)| on < off).count();
+    let (mut mean_on, mut mean_off) =
+      ranks.iter().fold((0.0f64, 0.0f64), |(on, off), rank| (on + rank.0, off + rank.1));
     if probes == 0 {
       // Too small to measure: the fourth list stays off, and the record says why.
       return Ok((false, "probes=0 (no eligible nodes)".to_string()));
@@ -7256,12 +7251,30 @@ fn encoder_selection_key(index_root: &Path) -> String {
   }
 }
 
+static SEARCHERS: OnceLock<SearcherCache> = OnceLock::new();
+
+/// The index root of a generation directory (`<root>/gen/<id>`), or the directory itself.
+fn generation_root(generation_dir: &Path) -> &Path {
+  generation_dir
+    .parent()
+    .filter(|parent| parent.file_name().is_some_and(|name| name == "gen"))
+    .and_then(Path::parent)
+    .unwrap_or(generation_dir)
+}
+
+/// Close the open indexes of `index_dir`: for a server whose workspace has ended. Nothing else
+/// needs it, the process keeps only a few open and replaces those of a newer generation.
+pub fn close_index(index_dir: &Path) {
+  if let Some(cache) = SEARCHERS.get() {
+    cache.lock().unwrap().retain(|(dir, _, _)| generation_root(dir) != index_dir);
+  }
+}
+
 fn cached_searcher(index_dir: &Path) -> Result<Arc<Searcher>, Box<dyn Error>> {
   const CAP: usize = 8;
-  static CACHE: OnceLock<SearcherCache> = OnceLock::new();
   let generation_dir = vorpal_kg::resolve_index_dir(index_dir);
   let selection = encoder_selection_key(index_dir);
-  let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+  let cache = SEARCHERS.get_or_init(|| Mutex::new(Vec::new()));
   {
     let mut guard = cache.lock().unwrap();
     if let Some(pos) = guard
@@ -7288,6 +7301,10 @@ fn cached_searcher(index_dir: &Path) -> Result<Arc<Searcher>, Box<dyn Error>> {
   {
     return Ok(guard[pos].2.clone());
   }
+  // A root serves one generation: what it served before is not asked for again, and an open
+  // index holds its graph in memory.
+  let root = generation_root(&generation_dir).to_path_buf();
+  guard.retain(|(dir, sel, _)| generation_root(dir) != root || *sel != selection);
   guard.push((generation_dir, selection, searcher.clone()));
   if guard.len() > CAP {
     guard.remove(0);
@@ -8353,6 +8370,26 @@ mod tests {
     assert!(off.encoder_status().is_none(), "{:?}", off.encoder_status());
     // Two selections over one generation are two handles, not one stale one.
     assert!(!std::sync::Arc::ptr_eq(&selected, &off));
+    let _ = std::fs::remove_dir_all(&base);
+  }
+
+  /// One open index per root: a new generation replaces the old, and a closed root holds none.
+  #[test]
+  fn a_root_keeps_only_its_current_generation_open() {
+    let base = std::env::temp_dir().join(format!("vorpal-searcher-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (src, root) = (base.join("repo"), base.join("index"));
+    std::fs::create_dir_all(&src).unwrap();
+    let mut held = Vec::new();
+    for body in ["def alpha():\n    return 1\n", "def beta():\n    return 2\n"] {
+      std::fs::write(src.join("a.py"), body).unwrap();
+      super::build_index(&src, &root).expect("index");
+      held.push(std::sync::Arc::downgrade(&super::cached_searcher(&root).expect("searcher")));
+    }
+    assert!(held[0].upgrade().is_none(), "the first generation is closed");
+    assert!(held[1].upgrade().is_some(), "the current one is open");
+    super::close_index(&root);
+    assert!(held[1].upgrade().is_none());
     let _ = std::fs::remove_dir_all(&base);
   }
 
