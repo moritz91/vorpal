@@ -1,8 +1,9 @@
 //! Task-specific context assembly (docs/wip/SEMANTIC_ENGINE.md §4.4, milestone 3): the
 //! smallest sufficient set of code for an engineering task, under a token budget.
 //!
-//! **Retrieval discovers where to look; the graph says what is connected.** Anchors are the
-//! query planner's top hits (with their retrieval provenance). Around the strongest anchors
+//! **Retrieval discovers where to look; the graph says what is connected.** Anchors are what
+//! the caller names ([`ContextFocus`]: definitions, files) and the query planner's top hits
+//! for its text (with their retrieval provenance). Around the strongest anchors
 //! the graph adds what an engineer reads next — the callees (upstream), the callers
 //! (downstream, with the call-site line), the tests that call it, and verified near-clones —
 //! each labelled with the edge and its resolution grade. Similarity of embeddings is never
@@ -11,7 +12,8 @@
 //!
 //! Packing is greedy by value per token: every candidate first enters as a one-line
 //! signature (value order), then the most valuable are upgraded to their source while the
-//! budget lasts. Values: anchor at fused rank `r` = 1/(1+r); a related item = its anchor's
+//! budget lasts. Values: a named definition = 1; the `r`-th most used definition of a named
+//! file = 0.5/(1+r/4); anchor at fused rank `r` = 1/(1+r); a related item = its anchor's
 //! value × the role factor (callee/caller 0.5, test 0.4, similar 0.3), best kept. Tokens are
 //! estimated as bytes / 4. Source text comes only through `read_indexed_source_with`
 //! (verified against the generation), so line numbers and bodies match the graph that
@@ -39,6 +41,24 @@ const BODY_BYTES: usize = 2400;
 /// a larger budget widens the search, not only the bodies.
 const ANCHORS: usize = 20;
 const TOKENS_PER_EXTRA_ANCHOR: usize = 200;
+
+/// What a context is wanted for. Any part may be empty; with only `text` it is a question in
+/// words.
+#[derive(Debug, Clone, Default)]
+pub struct ContextFocus {
+  /// The task or question, searched by the query planner.
+  pub text: String,
+  /// Definitions the caller names, by durable id (`eid:<hex>`, as records carry it).
+  pub definitions: Vec<String>,
+  /// Files the caller names, by their path as the index records it (absolute, canonical).
+  pub paths: Vec<String>,
+}
+
+impl ContextFocus {
+  pub fn text(text: &str) -> ContextFocus {
+    ContextFocus { text: text.to_string(), ..Default::default() }
+  }
+}
 
 #[derive(Serialize, Debug, Clone)]
 pub struct ContextItem {
@@ -73,8 +93,12 @@ pub struct ContextPack {
   pub budget_tokens: usize,
   pub used_tokens: usize,
   pub items: Vec<ContextItem>,
-  /// Candidates that did not fit the budget even as a signature line.
+  /// Candidates that did not fit the budget even as a signature line, and definitions of a
+  /// named file beyond its most used ones.
   pub omitted: usize,
+  /// Named definitions and files this generation does not hold (deleted, renamed, excluded).
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub unresolved: Vec<String>,
 }
 
 /// One candidate's best offer: (value, role, why, edge grade, anchor).
@@ -94,15 +118,73 @@ fn line_of(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl Searcher {
-  /// Assemble the context pack for `task` within `budget_tokens` (see the module doc).
+  /// The context pack for a task in words (see the module doc).
   pub fn context(
     &self,
     task: &str,
     budget_tokens: usize,
     filter: &SearchFilter,
   ) -> Result<ContextPack, Box<dyn std::error::Error>> {
+    self.context_for(&ContextFocus::text(task), budget_tokens, filter)
+  }
+
+  /// The definitions `focus` names, as `(id, value, why)`, the names nothing answers to, and
+  /// how many definitions of a named file went over its cap.
+  #[allow(clippy::type_complexity)]
+  fn named_anchors(&self, focus: &ContextFocus, is_row: impl Fn(u64) -> bool) -> (Vec<(u64, f32, String)>, Vec<String>, usize) {
     let kg: &Kg = &self.kg;
-    let hits = self.records(task, ANCHORS + budget_tokens / TOKENS_PER_EXTRA_ANCHOR, filter)?;
+    let (mut named, mut unresolved, mut capped) = (Vec::new(), Vec::new(), 0);
+    for eid in &focus.definitions {
+      let nodes = eid
+        .strip_prefix("eid:")
+        .and_then(|hex| u128::from_str_radix(hex, 16).ok())
+        .map(|id| kg.nodes_with_external_id(id))
+        .unwrap_or_default();
+      if nodes.is_empty() {
+        unresolved.push(eid.clone());
+      }
+      named.extend(nodes.iter().map(|node| (node.raw(), 1.0, "named".to_string())));
+    }
+    if focus.paths.is_empty() {
+      return (named, unresolved, capped);
+    }
+    let mut in_file: HashMap<&str, Vec<NodeId>> = focus.paths.iter().map(|path| (path.as_str(), Vec::new())).collect();
+    for id in 0..kg.node_count() as u64 {
+      if let Some(view) = kg.node(NodeId::new(id))
+        && let Some(nodes) = in_file.get_mut(view.path)
+        && is_row(id)
+      {
+        nodes.push(NodeId::new(id));
+      }
+    }
+    for path in &focus.paths {
+      let mut nodes = in_file.remove(path.as_str()).unwrap_or_default();
+      if nodes.is_empty() {
+        unresolved.push(path.clone());
+      }
+      nodes.sort_by_key(|&n| (std::cmp::Reverse(kg.in_degree_referential(n)), n.raw()));
+      capped += nodes.len().saturating_sub(ANCHORS);
+      let file = path.rsplit('/').next().unwrap_or(path);
+      named.extend(
+        nodes.iter().take(ANCHORS).enumerate().map(|(r, n)| (n.raw(), 0.5 / (1.0 + r as f32 / 4.0), format!("in {file}"))),
+      );
+    }
+    (named, unresolved, capped)
+  }
+
+  /// Assemble the context pack for `focus` within `budget_tokens` (see the module doc).
+  pub fn context_for(
+    &self,
+    focus: &ContextFocus,
+    budget_tokens: usize,
+    filter: &SearchFilter,
+  ) -> Result<ContextPack, Box<dyn std::error::Error>> {
+    let kg: &Kg = &self.kg;
+    let hits = if focus.text.trim().is_empty() {
+      Vec::new()
+    } else {
+      self.records(&focus.text, ANCHORS + budget_tokens / TOKENS_PER_EXTRA_ANCHOR, filter)?
+    };
     let is_row = |id: u64| kg.node(NodeId::new(id)).is_some_and(|view| crate::textpostings::is_text_row(&view));
     // candidate id → (value, role, why, grade, anchor)
     let mut best: HashMap<u64, Offer> = HashMap::new();
@@ -112,7 +194,8 @@ impl Searcher {
         *slot = (value, role, why, grade, anchor);
       }
     };
-    let anchors: Vec<(u64, f32)> = hits
+    let (named, unresolved, capped) = self.named_anchors(focus, is_row);
+    let mut anchors: Vec<(u64, f32)> = hits
       .iter()
       .enumerate()
       .filter(|(_, hit)| is_row(hit.node.id))
@@ -121,6 +204,16 @@ impl Searcher {
     for (hit, &(id, value)) in hits.iter().filter(|h| is_row(h.node.id)).zip(&anchors) {
       let channels: Vec<String> = hit.channels.iter().map(|c| format!("{}#{}", c.channel, c.rank)).collect();
       offer(id, value, "anchor", format!("search: {}", channels.join(" ")), None, None);
+    }
+    if !named.is_empty() {
+      for (id, value, why) in named {
+        anchors.push((id, value));
+        offer(id, value, "anchor", why, None, None);
+      }
+      // Strongest first, each definition once, at its best value.
+      anchors.sort_by(|a, b| b.1.total_cmp(&a.1));
+      let mut seen = std::collections::HashSet::new();
+      anchors.retain(|&(id, _)| seen.insert(id));
     }
     let by_degree = |mut ids: Vec<(NodeId, u8)>| {
       ids.sort_by_key(|&(n, _)| (std::cmp::Reverse(kg.in_degree_referential(n)), n.raw()));
@@ -202,7 +295,7 @@ impl Searcher {
     // Pass 1: signatures in value order. Pass 2: upgrade to source in value order.
     let mut used = 0usize;
     let mut chosen: Vec<ContextItem> = Vec::new();
-    let mut omitted = 0usize;
+    let mut omitted = capped;
     for item in candidates {
       if used + item.tokens <= budget_tokens {
         used += item.tokens;
@@ -241,6 +334,7 @@ impl Searcher {
       used_tokens: used,
       items: chosen,
       omitted,
+      unresolved,
     })
   }
 }

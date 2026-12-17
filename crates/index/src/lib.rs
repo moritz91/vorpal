@@ -4995,9 +4995,20 @@ pub fn context_pack_pinned(
   filter: &SearchFilter,
   pin: &source::SourcePin,
 ) -> Result<context::ContextPack, Box<dyn Error>> {
+  context_pack_for(index_dir, &context::ContextFocus::text(task), budget_tokens, filter, pin)
+}
+
+/// [`context_pack_pinned`] for a focus that may also name definitions and files.
+pub fn context_pack_for(
+  index_dir: &Path,
+  focus: &context::ContextFocus,
+  budget_tokens: usize,
+  filter: &SearchFilter,
+  pin: &source::SourcePin,
+) -> Result<context::ContextPack, Box<dyn Error>> {
   let searcher = cached_searcher(index_dir)?;
   pin.check(index_dir, &searcher.generation())?;
-  let mut pack = searcher.context(task, budget_tokens, filter)?;
+  let mut pack = searcher.context_for(focus, budget_tokens, filter)?;
   pack.source = source::sources_of(index_dir, &pack.generation).pop();
   Ok(pack)
 }
