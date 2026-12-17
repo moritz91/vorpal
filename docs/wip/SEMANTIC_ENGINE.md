@@ -628,5 +628,13 @@ or reviewed by that session.
   write back dirty pages by itself, or the checks' own duration hides a missing sync.
   Not covered: a disk that loses what it has acknowledged, and the vector store, whose torn and
   corrupt records are unit-tested.
-- **Open:** garbage collection of the vector store, timings on a quiet
+- **The vector store has a limit (done):** 4 GiB over all models and numeric families, about
+  1.3 million texts (`VORPAL_VECTOR_STORE_MAX_MB`, 0 for none). Past it, whole segments go, the
+  one unused for longest first; a segment counts as used when a row of it is read or written, so
+  the stable code of live projects stays. Segments roll at 64 MiB instead of 1 GiB to make that
+  grain useful. What is dropped costs its embedding again if its text comes back.
+- **Appends no longer read the store again (found on the way):** every batch of 256 re-read and
+  checked all segments under the lock, 0.25 s per batch at 84 000 rows and growing with the
+  store; a writer now reads only what others added since its last look: 0.5 ms at any size.
+- **Open:** timings on a quiet
   machine, and a macOS run (GitHub had no free runner on every attempt since 2026-12-16).
