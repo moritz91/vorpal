@@ -1,0 +1,575 @@
+# Semantic engine — revision-aware hybrid retrieval and context assembly
+
+Status: MILESTONE 1 DONE, MILESTONE 2 IN PROGRESS (2026-12-16). The owner approved D1–D5
+(§9) as recommended. Progress per milestone is recorded in §10. Numbers in §3 come from `evals/taskmine.py`, `evals/knowmine.py`,
+`cargo xtask taskeval`, `evals/taskeval.py` and `evals/embed_arms.py` (this branch).
+
+Guiding principle: **semantic retrieval discovers where to look; the graph establishes
+what is actually connected and how.** A similarity score is never a dependency, never a
+behavioural equivalence, never a verified fact.
+
+## 1. What exists (verified in code, 2026-12-16, main 6ad3ffed)
+
+Retrieval (crates/index, crates/ann):
+- `vorpal search` = RRF (K=60) over up to six channels — name (exact / token-equal /
+  token-subset over names), vector (hashed lexical 256-d, or the learned static tier),
+  graph (name hits re-sorted by in-degree; no traversal), bm25 (over **name tokens
+  only**, fused only when a warm-time known-item self-probe enables it), dense
+  (CodeRankEmbed sidecar, opt-in), body (trigram, **only when name and BM25 are both
+  empty**, conjunctive over all query tokens). Optional encoder rerank of positions 1..k.
+- The embedded surface is name ×2 + signature + file basename (SEMANTIC_TIER.md §2a);
+  the dense sidecar adds the leading comment and first paragraph of the body.
+- ANN: flat exact ≤ 65 536 rows, Vamana (i8 codes, exact rerank) above; FreshDiskANN-style
+  in-memory overlay in the daemon. wgpu is used for encoder GEMMs; no CUDA anywhere.
+- No docstring attribute in the outline model; no per-text embedding cache (tiers are
+  gated per generation stamp).
+
+Index and revisions (crates/index, crates/kg):
+- Generations are content-addressed (`gen/<id>`), published by staging → rename →
+  `CURRENT` (tmp + fsync + rename); incremental builds converge to the scratch build's id;
+  unchanged buckets hard-link across generations. Sidecars (ANN, postings, trigrams) are
+  outside the generation id, stamp-gated.
+- **Gap:** only `CURRENT.tmp` is fsynced. Generation artifacts, the staging directory
+  before its rename, and the root after the swap are not — a power loss (or WSL VM kill)
+  can publish a `CURRENT` naming a generation whose files never reached disk. A process
+  crash is safe (page cache survives). The index is reconstructible, so this is a recovery
+  issue, not data loss; milestone 4 closes it with a crash test.
+- No VCS revision, branch or workspace concept: one index = one tree. eids are
+  tree-relative `blake3(path, entity_path)`; overloadable kinds include the signature, so a
+  signature change is a new eid (caches must not key on eid alone).
+- MCP: stdio, 23 tools, `format` lean|toon|ids, paging; no token budget parameter.
+
+Consumers (Loom, read-only survey):
+- Loom links vorpal-index/kg/ann as crates and keeps **one index per daemon, of main**.
+  Every agent's Vorpal MCP reads that index; agents never see their own copy.
+  **Defect:** Loom's knowledge gate and (surgical) revert index *non-main* trees into the
+  same index while agents query it — a query can silently see another tree.
+- Loom owns a knowledge layer (2 821 statements in `.knowledge/*.md`, 12 categories,
+  provenance ladder open < inferred < verified < documented < confirmed, eid anchors,
+  staleness basis, its own hybrid search and a budgeted `knowledge_context` MCP tool).
+
+GPU (this machine): RTX 3080 10 GB (~4 GB held by the display), driver CUDA 13.3, no
+toolkit. cuVS 26.12 (pip `cuvs-cu13`, NVIDIA index) runs in WSL: brute force over
+200 000 × 768 f32 builds in 65 ms and answers 1 000 queries in 128 ms; CAGRA builds and
+runs. The Rust `cuvs` crate (26.12) exists; the wheel ships `include/` and `lib64/`, so a
+build without conda looks possible (unverified until milestone 5).
+
+## 2. Agreements already made
+
+With the Loom knowledge-layer session (2026-12-16) and the owner:
+1. Loom is the only writer and the authority for knowledge statements. Vorpal never
+   writes statements and never stores model output as fact.
+2. Vorpal may read `.knowledge/*.md` read-only per Loom Knowledge.md §2–§4 and
+   `Entry::parse`; it never reinterprets id, category, provenance, confirmed, retired,
+   contradicts/supersedes or basis; anchors match on eid (name+path fallback only as Loom
+   re-binds); `lines … #FROM-TO` counts from the definition's first line.
+3. A statement's status (current/stale/moved/disputed/drift/orphaned) is **Loom's verdict,
+   passed through**; the basis algorithm is not ported. Without a status source Vorpal
+   does not present a statement as established.
+4. **One agent-facing context tool, in Loom** (owner's decision): Loom's
+   `knowledge_context` keeps statements + status and calls Vorpal as a library for the
+   code part (implementation, upstream/downstream, tests, similar code) under one shared
+   budget. Vorpal's own MCP `context` serves non-Loom users.
+5. Per-workspace index roots are welcome; main's index keeps its role (what Loom's UI and
+   gate read); changes to Loom's `CodeGraph` trait go through the knowledge-layer session.
+
+## 3. Baseline evaluation (milestone 1)
+
+### 3.1 Method
+
+Two task classes from real project history, each scored against the revision the
+question is asked on:
+
+- **Commit localisation** (`taskmine.py`): every non-merge commit modifying 1–6 existing
+  source files (≤ 400 changed lines, subject ≥ 4 words, no bookkeeping) is a task: query =
+  subject, answer = the definitions the commit changed, located **in the parent
+  revision** (innermost enclosing definition of each changed pre-image range; grade 3 =
+  most changed bytes, 2 = ≥ 10 %, else 1). Each parent is checked out and indexed
+  incrementally; no "still exists at HEAD" bias. A `clean` variant strips milestone codes
+  and section references.
+- **Concept → code** (`knowmine.py`, Loom only): a knowledge statement anchored to one
+  definition; query = its title, answer = the anchored eid; `clean` variant = the title
+  with the anchored name (and qualifier) removed. Caveat: statements were written by
+  agents who read that code, so wording overlap is higher than for a real question; an
+  independent question set is being written by the knowledge-layer session.
+
+Metrics: hit@1/5/10 of the grade-3 definition, MRR (first grade ≥ 2), recall@10,
+nDCG@10 (gain 2^g − 1), file@5 (a top-5 hit lies in a changed file); split ident (the
+subject quotes a labelled name) / prose.
+
+Arms: Vorpal production (`Searcher::records`, = `vorpal search` / MCP `search`) under the
+lexical, learned and encoder configurations; each channel alone; and offline arms on the
+same rows: `bm25text` (Okapi over code-aware tokens of name + signature + path +
+leading comment + body, ≤ 4 KiB), `<model>/dense` (cosine over the same text),
+`hyb-score` (cosine + 0.3 · BM25/max — weight fixed before measuring), `hyb-rrf`,
+`hyb+name` (exact-name hits pinned), `hyb+graph` (1-hop structural expansion: ≤ 2
+neighbours under each top-10 hit within 0.05 of its fused score).
+
+### 3.2 Results
+
+Machine: 64 cores, 31 GB, RTX 3080 10 GB. Vorpal = this branch's release build (main
+6ad3ffed + the eval seam). MRR with 95 % bootstrap intervals (1 000 resamples); `n` =
+labelled tasks. Offline arms embed `code` text (≤ 512 tokens) on the GPU.
+
+**Concept → code** (Loom main b255c8c, 3 281 definitions; `clean` = name removed, n = 246;
+`subject` n = 279):
+
+| arm | clean hit@5 | clean MRR | subject hit@5 | subject MRR |
+|---|---:|---|---:|---|
+| Vorpal production, lexical (today's default) | 0.057 | 0.035 [0.02,0.05] | 0.258 | 0.186 [0.15,0.22] |
+| Vorpal production, learned tier | 0.041 | 0.023 | 0.158 | 0.108 |
+| Vorpal production, CodeRankEmbed enabled | 0.362 | 0.228 [0.19,0.27] | 0.814 | 0.574 [0.53,0.62] |
+| — its dense channel alone | 0.703 | 0.559 [0.51,0.61] | 0.842 | 0.782 [0.74,0.83] |
+| BM25 over name tokens (existing channel) | 0.106 | 0.071 | 0.534 | 0.391 |
+| `bm25text` (no model) | 0.691 | 0.551 [0.52,0.58] | 0.835 | 0.682 [0.66,0.71] |
+| CodeRankEmbed 137M dense | — | 0.606 [0.56,0.66] | — | 0.814 [0.77,0.85] |
+| CodeRankEmbed hybrid (`hyb-score`) | — | 0.634 [0.58,0.69] | — | 0.806 [0.77,0.84] |
+| Jina Code 0.5B hybrid | 0.797 | 0.635 [0.59,0.69] | 0.935 | 0.821 [0.79,0.86] |
+| Jina Code 1.5B dense | 0.711 | 0.554 [0.50,0.60] | 0.882 | 0.750 [0.71,0.79] |
+| Qwen3-Embedding 0.6B hybrid | 0.793 | 0.603 [0.56,0.65] | 0.910 | 0.766 [0.73,0.81] |
+| naive RRF of Jina dense with production | 0.370 | 0.223 | 0.670 | 0.505 |
+
+**Commit localisation** (subject → definitions the commit changed, in the parent):
+
+| arm | vcs-lab clean (n 57) MRR | vcs-lab file@5 | Loom (n 111) MRR | Loom file@5 | Vorpal (n 113) MRR | Vorpal file@5 |
+|---|---|---:|---|---:|---|---:|
+| Vorpal production (lexical) | 0.018 [0.00,0.04] | 0.30 | 0.092 [0.05,0.14] | 0.37 | 0.025 [0.01,0.05] | 0.17 |
+| `bm25text` | 0.219 [0.17,0.27] | 0.77 | 0.231 [0.19,0.27] | 0.79 | 0.162 [0.13,0.19] | 0.67 |
+| CodeRankEmbed dense | 0.138 [0.07,0.21] | 0.65 | 0.222 [0.16,0.29] | 0.76 | 0.172 [0.12,0.23] | 0.55 |
+| CodeRankEmbed hybrid | 0.186 [0.11,0.27] | 0.70 | 0.259 [0.20,0.33] | 0.75 | 0.192 [0.14,0.25] | 0.64 |
+| Jina Code 0.5B hybrid | 0.226 [0.15,0.31] | 0.77 | 0.282 [0.22,0.35] | 0.82 | 0.203 [0.15,0.27] | 0.64 |
+| Qwen3-Embedding 0.6B hybrid | 0.197 [0.12,0.28] | 0.75 | 0.247 [0.19,0.31] | 0.77 | 0.190 [0.14,0.25] | 0.66 |
+| hybrid + 1-hop graph (Jina) | 0.224 | 0.77 | 0.283 | 0.82 | 0.201 | 0.64 |
+
+**Cost** (this machine):
+
+| path | throughput / latency |
+|---|---|
+| Vorpal production search, lexical | p50 4.4 ms, p95 38 ms per query |
+| Vorpal production search, CodeRankEmbed (CPU, avx2; wgpu finds no adapter in WSL) | p50 1.6 s, p95 9.3 s per query; sidecar fill 11 definitions/s (referenced definitions only: 1 739 of 3 281) |
+| GPU (PyTorch f16): CodeRankEmbed / Jina 0.5B / Qwen3 0.6B / Jina 1.5B | 157–223 / 176–200 / 113–128 / 88 texts/s; query 23–55 / 40–80 / 63–97 / 50 ms |
+| Incremental index between neighbouring revisions (25 k definitions) | 2.5–2.9 s (cold 20.6 s) |
+| New definition texts between neighbouring revisions | 13–17 of ~25 200 (99.9 % reuse) |
+
+Licences: CodeRankEmbed MIT; Qwen3-Embedding Apache-2.0; **Jina Code CC-BY-NC-4.0
+(non-commercial — cannot be a default of a public tool).**
+
+### 3.3 What the baseline says
+
+1. **Today's production search barely localises descriptive questions.** The name channel
+   is empty for sentences, BM25 is name-only and gated off by a known-item self-probe,
+   and the body channel only fires when both are empty — so a sentence query reduces to
+   the 256-d hashed vector of names. MRR 0.02–0.09 on commits, 0.035 on concepts.
+2. **Indexing the definition's text is most of the gain, and needs no model.** `bm25text`
+   lifts concept MRR 0.035 → 0.551 and commit file@5 0.30–0.37 → 0.77–0.79.
+3. **Embeddings add on top, never alone.** Dense alone loses to `bm25text` on the
+   domain-heavy vcs-lab vocabulary; the score-fused hybrid is best or tied-best on every
+   set. Rank fusion (RRF) is worse than score fusion here, and naive RRF with today's
+   list *halves* a good dense channel (0.728 → 0.370 hit@5): fusion must be planned.
+4. **The model is not the bottleneck.** CodeRankEmbed (137 M, MIT, already run by
+   Vorpal's own code) is statistically indistinguishable from Jina 0.5B / Qwen3 0.6B /
+   Jina 1.5B on all three sets at ~4–11× less compute. Production loses its value through
+   fusion (0.703 → 0.362), surface (referenced definitions only) and CPU latency.
+5. **Graph expansion is a small, positive effect** on multi-definition commit tasks and
+   neutral on single-answer ones; it belongs in context assembly (callers, callees,
+   tests) more than in ranking.
+6. **Content addressing pays off immediately**: 99.9 % of definition texts are unchanged
+   between neighbouring revisions, so a revision costs seconds of embedding, not minutes.
+7. **The GPU's value at this scale is the encoder, not the vector search**: exact cosine
+   over 3–25 k rows is ~1 ms on CPU; the CPU encoder costs 1.6 s per query and 11
+   definitions/s to fill. Vector search on the GPU (cuVS) becomes relevant for batched
+   concurrent agents and kernel-scale corpora; to be measured in milestone 5.
+
+## 4. Architecture
+
+### 4.1 Retrieval units and representations
+
+The unit is a graph entity, never an arbitrary chunk. Each entity has one or more
+**representations**, each independently searchable:
+
+| representation | text | provenance class |
+|---|---|---|
+| `head` | name, owner, signature, path | verified (source) |
+| `code` | leading doc comment + source span (capped) | verified (source) |
+| `doc` | the doc comment alone, when present | documented |
+| `statement` | a Loom statement's title + body, ABOUT its anchors | Loom's provenance + status |
+
+Later (milestone 6): `summary` — a model-written description, stored only as `inferred`,
+with the basis (text hash of the code it describes) so it goes stale mechanically; never
+returned as fact, never fused above verified evidence of the same entity.
+
+### 4.2 Content-addressed vector store
+
+`$VORPAL_HOME/vectors/<model-key>/` — one store per machine, shared by every index root.
+- Key: `blake3(model_id ‖ weights_hash ‖ recipe_version ‖ representation ‖ text)`. Text
+  includes everything that affects the meaning (the representation recipe is versioned),
+  so the same text under a new model or recipe is a new key; a renamed or moved but
+  textually identical definition reuses its vector.
+- Append-only segments of fixed-width f16 rows with a checksummed record per row; a torn
+  tail is discarded on open; a hash → (segment, row) table is rebuilt from the segments
+  if lost. Writers take an advisory lock per segment; readers never lock.
+- GC by reachability from the live generations' representation tables (the index roots
+  registered with the store), with a grace period like generation GC.
+- Measured reuse (§3): between neighbouring revisions of this repository 13–17 of
+  ~25 200 definition texts are new (99.9 % reuse).
+
+### 4.3 Revision-bound generations and workspaces
+
+- A generation records the source identity it was built from (`source.json`: VCS kind,
+  revision or tree id, dirty flag, the workspace name). Every answer carries
+  `{generation, revision}`; callers may pin either; a mismatch refuses, never mixes.
+- A generation's **representation table** (entity → keys into the vector store) and the
+  lexical text index are generation artifacts (inside the content id), so graph, lexical
+  and semantic views are published atomically together. ANN structures stay sidecars
+  (reconstructible acceleration, never authority).
+- Workspaces: one index root per workspace (Loom: per agent copy), seeded from main's root
+  (products + hard-linked buckets); parse products and vectors are shared by content, so a
+  workspace pays only for its own changed files. Isolation follows from the row set: a
+  query reads exactly one generation's table; another workspace's uncommitted entities
+  are not in it. (Vectors of uncommitted text sit in the shared store under their content
+  hash; they are unreachable without the text.)
+- Vector search over a workspace = main's ANN (immutable) + an overlay of the workspace's
+  delta rows with tombstones for its deleted/changed entities (the existing `AnnOverlay`
+  design), or exact search when the row count is small enough (§4.5).
+- Publication closes the fsync gap of §1 (artifacts, staging dir, root), with a crash test.
+
+### 4.4 Query planning and context assembly
+
+`plan(query)`: an identifier-bearing query keeps today's name supremacy (exact name hits
+pinned); descriptive queries run `bm25text` and dense together and fuse by score, not by
+rank (§3); relational questions ("who calls", "what breaks if") go to graph traversal
+seeded by the retrieval hits. Graph expansion is targeted (§3: helps multi-definition
+tasks, neutral for single-answer ones) and always labelled as a graph step with its edge
+grade.
+
+`context(task, budget_tokens, workspace?)` returns a structured pack, smallest first:
+the anchor definitions (signature + doc + body for the top hits), their upstream callees
+and downstream callers (signatures, call-site lines, edge grade), related tests (callers
+classified `test`), applicable statements (only with Loom's status), similar code
+(labelled `inferred`, from `SIMILAR_TO` and embedding similarity), each item with eid,
+path:lines, generation/revision, retrieval provenance (channels + scores) and why it was
+included. Packing is greedy by marginal value per token with per-section floors.
+
+### 4.5 Vector backends (CPU first, CUDA optional)
+
+`VectorBackend` in vorpal-ann: `CpuExact` (existing flat), `CpuVamana` (existing),
+`CudaBruteForce` and `CudaCagra` (cuVS) behind a cargo feature `cuda`, never in the
+default build; selected per (rows, batch, device) by a measured crossover persisted like
+`ann.calib`; a daemon-side micro-batcher coalesces concurrent agents' queries. The CAGRA
+proximity graph is an ANN artifact, never part of the knowledge graph.
+
+Expected role (to be measured in milestone 5, not assumed): at project scale (10³–10⁵
+rows) a single query is sub-millisecond on CPU and the GPU's value is **embedding
+throughput** (document side); vector search on the GPU pays off for batches of
+concurrent queries and for kernel-scale corpora (10⁶+ rows).
+
+### 4.6 Embedding runtime
+
+See decision D1 (§9). Whatever runs the model, vectors are addressed by content and
+model identity, so the runtime can change without invalidating stored vectors of the same
+model, and results are reproducible from the store.
+
+## 5. Contracts (fixed from milestone 2 on)
+
+- **Revision consistency:** an answer is computed from exactly one generation; it names
+  that generation and its source revision; entities, edges, lexical hits and vectors in
+  it all belong to that generation. Pinning a generation that is gone is an error.
+- **Workspace isolation:** a query in workspace W reads W's generation only; nothing
+  written by another workspace is reachable except content-addressed artifacts whose key
+  requires the content.
+- **Provenance:** every returned item carries its class (verified source / documented /
+  Loom statement with status / inferred) and its retrieval path (channels, scores, graph
+  steps with edge grades). Similarity never appears as a relation of the code graph.
+- **Freshness:** a superseded entity is never returned as current; a statement without a
+  status verdict is never returned as established.
+
+## 6. Milestones and acceptance
+
+1. Investigation + baseline — this document §1–§3; harness on this branch.
+2. Semantic foundation — representations (§4.1), vector store (§4.2), `bm25text`
+   channel, model runtime (D1), CPU exact search over the store. Accept: the taskeval
+   numbers of §3's offline hybrid reproduced by the in-engine path (± noise), byte-equal
+   vectors from the store across runs, store crash test.
+3. Hybrid retrieval + MCP — planner, score fusion, targeted expansion, `context` (library
+   + Vorpal MCP), budgeted packing. Accept: taskeval hybrid ≥ the offline arms; context
+   pack evaluation (evidence recall within budget) on both task classes; MCP listing
+   still < 12 KB.
+4. Revision-aware indexing — `source.json`, pinning, per-workspace roots, overlay,
+   fsync fix, GC with the store. Accept: crash/recovery tests, concurrent-workspace
+   isolation tests, renames/deletions/merges, storage amplification measured.
+5. GPU — cuVS backends, batching, adaptive selection. Accept: end-to-end latency and
+   throughput under N concurrent agents, CPU vs GPU, with retrieval quality unchanged.
+6. Deep knowledge — statements as nodes, tests/invariants relations, inferred summaries
+   with basis. Accept: no statement without status delivered; stale summaries never
+   served.
+7. Loom — library integration (through the knowledge-layer session), per-copy roots,
+   UI (provenance, freshness, retrieval paths). Accept: Loom suites + the UI checks.
+8. Qualification — the full matrix of the brief, including agent task runs.
+
+## 7. Limitations of milestone 1
+
+- Commit subjects are post-hoc descriptions; labels are the code a commit changed, not
+  every place an engineer would look. Absolute numbers are low by construction; the
+  comparison between arms is the result.
+- The knowledge class overlaps in wording with the code it describes (see §3.1).
+- The offline arms ran on the GPU in Python (sentence-transformers); the in-engine path
+  is milestone 2's acceptance.
+- CodeRankEmbed through sentence-transformers fails with the current `transformers`
+  (remote code calls a removed API); it is measured through Vorpal's own encoder path
+  instead.
+
+## 8. Reproduce
+
+```sh
+python3 evals/taskmine.py REPO --max 120 --out tasks.jsonl
+VORPAL_TARGET=target/release python3 evals/taskeval.py run REPO tasks.jsonl WORK --configs lexical,learned
+python3 evals/embed_arms.py WORK --tasks tasks.jsonl --model qwen3-emb-0.6b      # GPU venv
+python3 evals/taskeval.py score WORK --tasks tasks.jsonl --extra WORK/extra-qwen3-emb-0.6b.jsonl
+```
+
+## 9. Decisions for the owner
+
+**D1 — Embedding model and runtime.** Recommended: keep **CodeRankEmbed** as the default
+model and Vorpal's own forward pass as the runtime (owned end to end, as
+SEMANTIC_TIER.md decided), add an **optional CUDA path** for its GEMMs (cuBLAS loaded at
+run time, so the default build has no CUDA dependency and the same binary uses the GPU
+when present), and keep the model swappable through the vector store's model key.
+Alternatives: (b) Qwen3-Embedding 0.6B through a new in-house decoder forward pass
+(no measured gain, ~4× compute); (c) an external embedding provider process (Python /
+TEI) — light for Vorpal, but a second runtime to install and pin.
+
+**D2 — Embedded surface for the dense tier.** Recommended: embed the `code`
+representation (leading comment + body, ≤ 512 tokens) for **every** definition, not only
+referenced ones; keep the hashed `head` tier as the cheap lexical vector. This revises
+SEMANTIC_TIER.md §2a for the dense tier on the evidence of §3 (descriptive queries), while
+name-like queries keep name supremacy (D3).
+
+**D3 — Change the default ranking for all users (public fork).** Recommended: add the
+`bm25text` channel on by default, replace the BM25 self-probe gate by the query planner
+(§4.4: identifier queries keep exact-name pinning; descriptive queries fuse `bm25text` +
+dense by score), with the existing `xtask/labels` (name-like queries) as a **no-regression
+gate** next to the task-level sets. This changes `vorpal search` results for everyone.
+
+**D4 — cuVS now or when measured.** Recommended: implement the backend abstraction now
+(CPU exact over the vector store), and the cuVS backends (brute force, CAGRA) in
+milestone 5 behind a cargo feature `cuda`, built against NVIDIA's pip wheel (`libcuvs`),
+default builds CPU-only; adopt for serving only where the concurrency/scale benchmark
+shows an end-to-end gain. Alternative: build the cuVS backend first (milestone 2).
+
+**D5 — Loom integration shape.** Recommended (agreed in principle with the knowledge-layer
+session): per-agent-copy index roots seeded from main's (shared products and vectors),
+built by Loom on fork and refreshed lazily before an agent's query; Vorpal's library
+`context` used by Loom's `knowledge_context`. Needs a `CodeGraph` change in Loom, made by
+or reviewed by that session.
+
+## 10. Progress
+
+### Milestone 2 — semantic foundation
+
+- **`bm25text` tier (done, accepted):** `crates/index/src/textpostings.rs`, built at warm
+  beside `postings.bin`, stamp-gated, verified source only. Rows = definitions carrying
+  their own text (fields/enum members are part of their parent's text). Tokenizer =
+  the measured one (parts + whole compound identifiers). Acceptance against the offline
+  arm on the knowledge class (Loom b255c8c): concept MRR **0.551 [0.50,0.60]** in-engine
+  vs 0.551 offline; subject MRR **0.686 [0.64,0.73]** vs 0.682. Also: HTML pages take the
+  `//` comment family (their definitions are JavaScript), which feeds the dense surfaces
+  too. The channel is computed and exposed (`Searcher::text_ranked`, eval arm `text`);
+  it enters the default ranking with the planner (milestone 3, D3).
+- **Content-addressed vector store (done, accepted):** `crates/index/src/vecstore.rs`,
+  used by the dense fill. Partitions per (model, dim, numeric family); append-only
+  checksummed segments; torn tails ignored and never appended into; fsync before use.
+  End to end on Loom main (3 281 definitions, 1 739 covered, CPU encoder): first warm
+  1 737 misses, 137.6 s; after editing one function body and re-indexing, the new
+  generation's warm takes **1 738 rows from the store and embeds 1** — 2.7 s (≈50×).
+  Since the CPU throughput GEMM is not bit-stable across thread counts, the store also
+  makes rebuilt sidecars reproducible: a surface's first computed vector is reused.
+- **D2 code surface, every definition (done, accepted):** `HeadDocCode` recipe under the
+  `definitions` coverage rule. Loom main: 3 281 of 3 281 definitions (was 1 739),
+  574 550 tokens. Dense channel in-engine — concept MRR **0.579 [0.53,0.63]** (was 0.559;
+  offline CodeRankEmbed 0.606 [0.56,0.66]), subject **0.834 [0.80,0.87]** (was 0.782;
+  offline 0.814). Production search still fuses it away (concept MRR 0.196, p50 1.8 s
+  with the CPU rerank): milestone 3's planner.
+- **D1 CUDA rung, first form (superseded in milestone 5 by the device-resident forward):** cuBLAS
+  loaded at run time. Parity: min cosine 1.0000000 vs FixedOrder; run-to-run bitwise.
+  Real fill (3 281 code surfaces, RTX 3080 under WSL): **138 s vs 194 s CPU (1.4×)** —
+  only the six GEMMs per layer run on the device, with a host round trip each; attention,
+  norms and the gate stay on the CPU. PyTorch runs the whole model ~10× faster on the
+  same GPU, which is what milestone 5 closed.
+
+### Milestone 3 — hybrid retrieval
+
+- **Query planner in `Searcher::run` (done; D3 in effect for `vorpal search` and MCP
+  `search`).** Exact names pinned (ordered by their own evidence); descriptive evidence
+  fused by score — `cos + 0.3 · bm25text/max`, or the text score alone without a dense
+  list; a name holding every query word adds the weight of the best text hit; the previous
+  RRF fusion follows as the recall tail; no encoder rerank on planned rankings.
+  `VORPAL_SEARCH_PLANNER=off` restores the old ranking. New channel `text` in every hit's
+  provenance. A rank-fusion variant for the lexical case was measured and rejected
+  (knowledge concept MRR 0.179 vs 0.551; gate NDCG 0.538 vs 0.648).
+- **No-regression gate (xtask/labels/vorpal.json, 55 name-like queries), old → planner:**
+
+  | config | NDCG@10 | MRR | recall@5 | mean latency |
+  |---|---|---|---|---|
+  | lexical (default) | 0.411 → **0.648** | 0.402 → **0.623** | 0.464 → **0.673** | 2.3 → 3.9 ms |
+  | encoder (CodeRankEmbed, D2 sidecar) | 0.562 → **0.752** | 0.547 → **0.721** | 0.591 → **0.827** | 3.4 s → 0.36 s |
+
+  Per class every class holds or improves except, in the lexical config, `conjunctive`
+  recall@5 0.40 → 0.30 (its NDCG 0.257 → 0.309, MRR 0.240 → 0.350) and `exact` NDCG
+  0.990 → 0.984 (MRR and recall unchanged at 1.0) — single-query moves in classes of 5
+  and 8. Encoder `subset` MRR 0.774 → 0.702 is one query whose grade-2 label had ranked
+  first and now follows its grade-3 label (NDCG 0.777 → 0.784, recall 0.786 → 0.857).
+- **Unit suite `retrieval_eval` re-pinned** (paraphrase 0/8 → 1/22, sparse-name 0/6 →
+  2/41, conjunctive 2/66 → 2/100; all other classes unchanged). `vorpal-index` +
+  `vorpal-mcp`: 64 suites, 248 tests passed.
+- **Task-level, production `vorpal search` on the lexical default:** knowledge class
+  concept MRR 0.035 → **0.551 [0.50,0.60]**, subject 0.186 → **0.686 [0.64,0.73]**,
+  p50 3.2 ms. old → planner, lexical default, MRR [95 % CI] and file@5 —
+  vcs-lab (n 85) 0.013 → **0.150 [0.10,0.21]**, file@5 0.26 → 0.67; Loom (n 111) 0.092 →
+  **0.229 [0.17,0.29]**, 0.37 → 0.78; Vorpal (n 113) 0.025 → **0.172 [0.12,0.23]**,
+  0.17 → 0.68.
+- **Independent concept questions** (written by the Loom knowledge-layer session for this
+  purpose, worded away from the statements' text; Loom tests/eval/knowledge-retrieval.jsonl
+  at c042356, 111 questions with a code node): old ranking MRR 0.023 [0.01,0.04];
+  planner lexical **0.200 [0.14,0.26]** (hit@5 0.26); CodeRankEmbed dense alone 0.257;
+  planner hybrid (encoder config) **0.299 [0.23,0.37]** (hit@5 0.42, file@5 0.75) — the
+  hybrid beats either half, as in milestone 1. On the next Loom revision the vector store
+  served 3 288 of 3 321 rows (33 embedded, fill 2.9 s).
+- **Fields with callable values are definitions** (`onScroll = () => {…}`: JavaScript
+  class-body and object-literal methods, which the extractor models as fields): text tier,
+  dense coverage and eval labels. Found through 3 unresolved questions of the set above.
+- **Query embedding 413 → 74 ms (same bits):** the fixed-order GEMM is weight-stationary
+  and runs its eight lanes as one hardware FMA register (x86-64 AVX+FMA, runtime-detected);
+  an embedding digest is identical for the old kernel, the new one, and one thread.
+- **Context assembly (done):** `crates/index/src/context.rs` — `Searcher::context` and
+  `vorpal_index::context_pack` (the library entry for Loom's context tool); in MCP a mode
+  of `search` (`budget` in tokens), not a new tool: the brief prefers consolidation, and the
+  tool listing's 12 000-byte gate had 4 bytes of room. Anchors = planner hits (20 + one per
+  200 budget tokens); around the five strongest, callers (grade ≥ constrained), callees
+  (exact first, then least-used — specific helpers, not ubiquitous utilities), tests and
+  MinHash near-clones; signature lines first by value, then source upgrades.
+  **Evidence recall** (share of a commit's changed definitions anywhere in the pack),
+  lexical config, vs filling the same budget with ranked hits and their bodies:
+
+  | budget | Loom context / fill | vcs-lab context / fill |
+  |---|---|---|
+  | 2 000 | **0.500** / 0.250 | **0.351** / 0.169 |
+  | 4 000 | **0.518** / 0.321 | **0.355** / 0.222 |
+  | 8 000 | **0.547** / 0.401 | **0.387** / 0.305 |
+
+  At 2 000 tokens the pack holds more of the evidence than ranked bodies at 8 000.
+  Attribution (ablation `VORPAL_CONTEXT_EXPAND=off`): signature-first packing of more
+  anchors gives most of it; the graph expansion adds 0.06–0.09 on Loom, 0.01–0.02 on
+  vcs-lab. Caveat: at small budgets many items are signature lines (locating, not reading).
+- **Open:** the commit-history numbers for the encoder configuration; context with the
+  encoder; statements in the pack (milestone 6, with Loom's status).
+
+### Milestone 4 — revision-aware indexing
+
+- **Durable publication (done):** `commit_generation` fsyncs every staged artifact and
+  directory before the rename into `gen/`, syncs `gen/` after it, and syncs the root after
+  the `CURRENT` swap (Unix; Windows syncs files, NTFS journals directory entries). Cost on
+  this repository (25 k definitions): cold index 1.81 s of 20.3 s; incremental 0.09 s of
+  0.23 s (unchanged buckets are hard links to already-durable inodes). **Open:** a
+  power-cut test (QEMU, as vcs-lab's campaigns do) — an in-process test cannot prove it.
+- **Reuse by content, not by timestamp (done):** a cached product whose file has another
+  mtime but the same bytes is re-stamped and replayed. A full copy of this repository with
+  every mtime changed: 19.7 s → 3.2 s, 0 of 2 047 files parsed, and the same generation id
+  as a scratch build.
+- **Per-workspace roots (done):** `vorpal index --seed-from ROOT` / `seed_index_root`
+  hard-links a root's current, immutable generation into a new root. The seed is never
+  changed through it (tests/workspace_seed.rs).
+- **Revision identity (done):** `source.rs`. `vorpal index --revision R [--workspace W]
+  [--dirty]` (`build_index_from`) records the source against the generation that very
+  build committed; context packs and MCP results carry it as `source`; an unlabelled
+  rebuild answers "unknown". A `SourcePin` (generation and/or clean revision) is checked on
+  the opened handle and refuses a mismatch (`context_pack_pinned`, `search_report_pinned`).
+  The record is `sources.json` in the root rather than §4.3's per-generation `source.json`:
+  a generation id is a function of content, and a revert must stay one generation.
+- **Contract tests** (tests/revision_contracts.rs): labels and pins; six workspaces edited
+  concurrently with identical wording never see each other's uncommitted code; a deleted
+  and a renamed definition are never current, also while the tiers are still the carried
+  ones.
+- **Cost per workspace** (release build, lexical tiers, seeded from main):
+
+  | repository | first index + warm | one real edit: index + warm | disk per workspace |
+  |---|---|---|---|
+  | Loom (3.3 k definitions) | 1.5 + 0.45 s | 0.39 + 0.44 s | 17–29 MB |
+  | this one (25 k definitions) | 3.4–4.2 + 2.2–2.5 s | 0.65 + 2.2 s | 445 MB (main: 970 MB) |
+
+  Most of the 445 MB are product packs rewritten because each product stores its file's
+  mtime, which a fresh copy changes; a copy that keeps mtimes would share them.
+- **Decision — no per-workspace vector overlay (revises §4.3).** A complete generation per
+  workspace costs under a second per edit at Loom's size and keeps the simpler guarantee: a
+  query reads exactly one immutable generation, with no base/delta merge to get wrong. The
+  embedding work, the only expensive part, is already shared through the vector store. To be
+  revisited if a kernel-size tree has to serve many workspaces.
+- **Open:** the power-cut test; garbage collection of the vector store (it only grows, by
+  about 3.1 KB per new definition text: 116 revisions of this repository hold 22 549 texts,
+  ~70 MB); the workspace lifecycle in Loom (milestone 7).
+
+### Milestone 5 — GPU
+
+- **Vector search, measured before integrating (D4).** `crates/ann/examples/
+  vector_backend_bench.rs` (the production int8 scan + f16 rescore, 64 cores) against
+  `evals/cuvs_bench.py` (cuVS 26.12, float16, RTX 3080 shared with the display), top 50,
+  host↔device copies included. 33 139 real CodeRankEmbed rows; the larger sets repeat
+  them with small noise, which clusters near-duplicates and is hard on CAGRA, so its
+  recall there is indicative only.
+
+  | rows | backend | one query p50 | 64 at once | recall@10 | build |
+  |---|---|---|---|---|---|
+  | 25 k | CPU (today) | 1.6 ms | 7.9 ms | 1.000 | — |
+  | | cuVS brute force | 0.5 ms | 1.3 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.5 ms | 3.2 ms | 0.997 | 1.6 s |
+  | 250 k | CPU | 9.4 ms | 226 ms | 1.000 | — |
+  | | cuVS brute force | 1.0 ms | 4.2 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.4 ms | 3.1 ms | 0.908 | 3.1 s |
+  | 1 M | CPU | 19.9 ms | 837 ms | 1.000 | — |
+  | | cuVS brute force | 3.3 ms | 13.5 ms | 1.000 | 0 s |
+  | | cuVS CAGRA | 2.4 ms | 3.1 ms | 0.549 | 9.7 s |
+
+  **Reading.** At project size (3–25 k rows) the scan is 1–2 ms of a semantic query whose
+  embedding takes 74 ms on the CPU: a GPU scan would save about 1 % end to end. The GPU
+  wins clearly from a few hundred thousand rows with many queries in flight, and there
+  exact brute force is the better backend: full recall, no build, cheap to refresh after
+  an edit. CAGRA pays only near a million rows under high concurrency, and would need its
+  search parameters tuned for recall on real data first. The GPU's leverage at today's
+  sizes is the ENCODER (query embedding and fills), i.e. the device-resident forward left
+  open under D1.
+
+- **Decision (2026-12-16):** the encoder on the GPU first; cuVS exact (brute-force) search
+  follows once an index reaches a few hundred thousand definitions.
+- **Device-resident forward (done): `encoder/forward_cuda.rs` + `forward_cuda.cu`.** The
+  whole model runs on the device: token ids in, CLS rows out. A batch is ordered by length
+  and cut into parts of 12 288 tokens; projections and norms run over packed token rows,
+  attention as strided-batched SGEMMs over groups of similar length with the padding masked
+  in the softmax. cuBLAS does the products, seven small kernels compiled by NVRTC when the
+  device is opened do the rest. Everything is still loaded at run time (driver, runtime,
+  cuBLAS, NVRTC); a missing library, a failed allocation or a fault names its reason and
+  the batch runs on the CPU. 547 MB resident, 0.6 s to open. It replaces the GEMM-only rung.
+
+  Parity: cosine 1.0000000 against the fixed-order CPU forward on 108 texts of up to 1 700
+  characters, run-to-run bitwise on one handle (`tests/encoder.rs`). On the independent question
+  set (111 questions, Loom at c0423561) the ranking metrics of the dense channel and of the
+  final ranking are the same to three digits with CPU rows, GPU rows, and GPU queries
+  (MRR 0.299, recall@10 0.532).
+
+  | RTX 3080 shared with a display, WSL | CPU (AVX2) | first CUDA rung | whole forward |
+  |---|---|---|---|
+  | fill Loom, 3 319 new texts, 583 k tokens | 246 s (194 s on 2026-12-16) | 138 s | **11.2 s** |
+  | fill this repository, 21 710 new texts | — | — | **69.9 s** |
+  | one semantic query end to end, p50 | 397 ms | — | **54 ms** |
+  | one query's embedding | 74 ms (quiet machine) | — | **2.4 ms** |
+
+  The machine was doing other work during these runs (load 3 to 34), which costs the CPU
+  arms more; a quiet-machine run is part of milestone 8.
+- **Queries on the device are opt-in: `VORPAL_QUERY_ENCODER=device`**, for a long-lived
+  server. The default stays the fixed-order CPU forward: the same bits on every machine, and
+  no 0.6 s device open or 0.5 GB of device memory for a one-shot command.
+- **One model per process (done): `CodeEncoder::open_shared`.** Every open index used to
+  hold its own encoder, ≈ 0.5 GB of memory each and again on the device; with one index per
+  workspace (D5) that multiplies. Handles on the same model directory now share one, found
+  by path plus the files' lengths and times, so replacing a model opens the new one.
+- **Open:** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
+  should be the faster one (no host round trips), but this machine has no `wgpu` adapter to
+  measure that on.

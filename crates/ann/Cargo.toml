@@ -27,6 +27,10 @@ vorpal-mem.workspace = true
 # resolver unifies platform-independently.
 wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# The optional CUDA rung (encoder/gemm_cuda.rs) loads the CUDA runtime and cuBLAS at run
+# time — nothing is linked at build time, so builds and machines without CUDA are
+# unaffected. Already in the lockfile through wgpu.
+libloading = "0.8"
 
 [lints]
 workspace = true

@@ -1984,6 +1984,14 @@ impl Server {
         // Typed tools return their records/pagination here; text-only tools return `{}`.
         // Generation identity rides every success either way.
         data["generation"] = self.generation_id();
+        // The revision/workspace that generation was built from, when its builder said so;
+        // absent = unknown (a watch rebuild after the labelled one, say).
+        if let Some(source) = data["generation"]
+          .as_str()
+          .and_then(|id| vorpal_index::source::sources_of(&self.index_dir, id).pop())
+        {
+          data["source"] = json!(source);
+        }
         vorpal_kg::phase_stamp(&format!("tool_result: {tool} shaped"));
         json!({
           "content": [{"type": "text", "text": text}],
@@ -2610,6 +2618,47 @@ impl Server {
       }
       "search" => {
         let query = str_arg("query")?;
+        // `budget`: the context mode (SEMANTIC_ENGINE §4.4) — the task's code within that
+        // many tokens, assembled from this ranking plus the graph around its best hits.
+        if let Some(budget) = args.get("budget").and_then(Value::as_u64) {
+        let task = query.clone();
+        let budget = budget.clamp(200, 200_000) as usize;
+        let scoped = self.scope_for_call(args, self.radius.anchor_path.as_deref())?;
+        // Narrowing comes from the session scope (`scope`), keeping this tool's own
+        // surface to the two arguments every call needs (the listing stays under 12 KB).
+        let filter = vorpal_index::SearchFilter {
+          within: scoped.as_ref().map(|(scope, _)| scope.clone()),
+          ..Default::default()
+        };
+        let pack = vorpal_index::context_pack(&self.index_dir, &task, budget, &filter).map_err(|err| err.to_string())?;
+        let mut text = format!(
+          "context for {task:?} — {} items, {}/{} tokens, generation {}\n",
+          pack.items.len(),
+          pack.used_tokens,
+          pack.budget_tokens,
+          pack.generation
+        );
+        for item in &pack.items {
+          let lines = item.lines.map_or(String::new(), |[a, b]| format!(":{a}-{b}"));
+          let grade = item.grade.map_or(String::new(), |g| format!(", {g}"));
+          let eid = item.node.external_id.as_deref().unwrap_or("");
+          text.push_str(&format!(
+            "{} {} [{}] {}{lines} {eid} — {}{grade}\n",
+            item.role, item.node.name, item.node.kind, item.node.path, item.why
+          ));
+          if let Some(source) = &item.source {
+            text.push_str("```\n");
+            text.push_str(source);
+            text.push_str("\n```\n");
+          }
+        }
+        if pack.omitted > 0 {
+          text.push_str(&format!("({} more candidates did not fit the budget)\n", pack.omitted));
+        }
+        let mut data = serde_json::to_value(&pack).map_err(|err| err.to_string())?;
+        stamp_scope(&mut data, scoped.as_ref(), None);
+        return Ok((text, data));
+              }
         let k = args.get("k").and_then(Value::as_u64).unwrap_or(10) as usize;
         let scoped = self.scope_for_call(args, self.radius.anchor_path.as_deref())?;
         // Structured pre-ranking filters (IMPROVEMENTS #9): k results means k MATCHING
@@ -3693,10 +3742,11 @@ pub(crate) fn tool_declarations(profile: Profile) -> Vec<Value> {
     ),
     tool(
       "search",
-      "Hybrid search over definitions: name match + embedding similarity.",
+      "Hybrid search; budget: context tokens.",
       with(&with(&page, within), json!({
         "query": {"type": "string"},
         "k": {"type": "integer"},
+        "budget": {"type": "integer"},
         "kind": {"type": "string"},
         "lang": {"type": "string"},
         "path": {"type": "string", "description": "suffix"},

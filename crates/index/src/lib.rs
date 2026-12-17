@@ -23,6 +23,10 @@ pub mod impact;
 pub mod autowarm;
 pub mod graph_predicates;
 pub mod postings;
+pub mod textpostings;
+pub mod source;
+pub mod context;
+mod vecstore;
 pub mod records;
 pub mod textsearch;
 pub mod chunks;
@@ -60,6 +64,9 @@ use vorpal_kg::NodeId;
 /// Summary of an indexing run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexReport {
+  /// The generation this run committed or reused — its own id, not a later reading of
+  /// `CURRENT`. Empty when the commit is still pending (the live lane's deferred tail).
+  pub generation: String,
   /// The tree was unchanged since the last index — reused without re-parsing (§3.4).
   pub reused: bool,
   /// The committed generation's GRAPH artifacts — the node store AND the edge families —
@@ -715,6 +722,7 @@ fn build_index_inner(
       }
       if let Ok(nodes) = Kg::peek_node_count(&prior) {
         return Ok(IndexReport {
+          generation: generation_name(&prior),
           reused: true,
           graph_reused: true,
           cache_mode: cache_mode.label(),
@@ -914,6 +922,8 @@ fn build_index_inner(
   // once, sequentially; buffering them in RAM only raised the peak footprint (~220 MB at
   // kernel scale).
   let error_files = std::sync::atomic::AtomicU64::new(0);
+  // Products reused by content (stat changed, bytes did not) — reported after the stream.
+  let content_reused = std::sync::atomic::AtomicU64::new(0);
   let error_nodes = std::sync::atomic::AtomicU64::new(0);
   let error_bytes = std::sync::atomic::AtomicU64::new(0);
   let excluded_files = std::sync::atomic::AtomicU64::new(0);
@@ -1048,6 +1058,42 @@ fn build_index_inner(
               return Ok(StreamWork::Skipped);
             }
             return Ok(StreamWork::ReplayedPacked(entry.path.clone()));
+          }
+          // Content-addressed reuse (SEMANTIC_ENGINE §4.3, milestone 4): the stat differs
+          // but the bytes may not — a fresh workspace copy, a checkout, a `touch`. Same size,
+          // same extraction identity, and the file's xxh3 equal to the digest the product
+          // was extracted from ⇒ the product IS this file's extraction. It is re-stamped
+          // with the current mtime (bytes 16..24 of the header; nothing else depends on the
+          // stamp) — exactly the bytes a fresh extraction would write, so builds stay
+          // bit-reproducible — and travels the fresh-product path, never re-parsed.
+          if peek_product_stamps(bytes).is_some_and(|(size, _)| size == entry.size)
+            && vorpal_ingest::peek_product_grammar_digest(bytes)
+              == extractor.extraction_identity_for_path(&entry.path)
+            && let Some(stored) = vorpal_ingest::peek_product_digest(bytes)
+            && fs::read(&entry.path).is_ok_and(|source| xxhash_rust::xxh3::xxh3_64(&source) == stored)
+            && validate_product(bytes)
+          {
+            let ec = vorpal_ingest::peek_product_error_nodes(bytes).unwrap_or(0);
+            let eb = vorpal_ingest::peek_product_error_bytes(bytes).unwrap_or(0);
+            if ec > 0 {
+              error_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+              error_nodes.fetch_add(ec as u64, std::sync::atomic::Ordering::Relaxed);
+              error_bytes.fetch_add(eb, std::sync::atomic::Ordering::Relaxed);
+            }
+            let unhealthy = policy.has_unhealthy_parse(ec, eb, entry.size);
+            if unhealthy && policy.mode == ParseHealthMode::Fail {
+              note_unhealthy(&entry.path, eb, entry.size);
+            }
+            if unhealthy && policy.mode == ParseHealthMode::Exclude {
+              excluded_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+              return Ok(StreamWork::Skipped);
+            }
+            content_reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut restamped = pack_pool.grab();
+            restamped.clear();
+            restamped.extend_from_slice(bytes);
+            restamped[16..24].copy_from_slice(&entry.mtime_ns.to_le_bytes());
+            return Ok(StreamWork::ParsedEncoded(entry.path.clone(), restamped));
           }
         }
       }
@@ -1244,12 +1290,15 @@ fn build_index_inner(
       return Err(err.into());
     }
   };
-  let report = IndexReport {
+  let mut report = IndexReport {
+    generation: String::new(),
     reused: false,
     graph_reused: false,
     cache_mode: cache_mode.label(),
-    indexed: reparsed,
-    skipped: replayed,
+    // Content-reused products travel the fresh path but were never parsed: they count as
+    // replayed.
+    indexed: reparsed.saturating_sub(content_reused.load(std::sync::atomic::Ordering::Relaxed)),
+    skipped: replayed + content_reused.load(std::sync::atomic::Ordering::Relaxed),
     error_files: error_files.into_inner(),
     error_nodes: error_nodes.into_inner(),
     error_bytes: error_bytes.into_inner(),
@@ -1351,7 +1400,7 @@ fn build_index_inner(
   extractor.check_cpp_context_freshness().map_err(io::Error::other)?;
   manifest.save(&staging.join("manifest.bin"))?;
   // Commit: name the staged generation by its content, atomically repoint CURRENT, GC.
-  commit_generation(out, &prior, staging)?;
+  report.generation = commit_generation(out, &prior, staging)?;
   Ok(report)
 }
 
@@ -1902,9 +1951,10 @@ fn try_stamp_only_cutoff(
     pack_file.sync_all()?;
   }
   manifest.save(&staging.join("manifest.bin"))?;
-  commit_generation(out, prior, staging)?;
+  let generation = commit_generation(out, prior, staging)?;
   let nodes = Kg::peek_node_count(&vorpal_kg::resolve_index_dir(out)).unwrap_or(0);
   Ok(Some(IndexReport {
+    generation,
     // A stamp-only commit re-extracted the changed files and committed a NEW generation —
     // `reused` ("unchanged, nothing re-parsed") would misreport both. The GRAPH, however,
     // is a proven byte-identical carry.
@@ -1946,6 +1996,65 @@ const STAMP_ONLY_CARRY_NOTE: &str =
 pub(crate) fn staging_nonce() -> u64 {
   static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
   NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `fsync` every regular file under `dir` (recursively), then every directory, children
+/// before parents. On Unix a read-only handle is enough; Windows needs a writable handle
+/// for `FlushFileBuffers`, and directory entries there are journaled by NTFS (no
+/// directory sync).
+fn sync_tree(dir: &Path) -> io::Result<()> {
+  for entry in fs::read_dir(dir)? {
+    let entry = entry?;
+    let kind = entry.file_type()?;
+    let path = entry.path();
+    if kind.is_dir() {
+      sync_tree(&path)?;
+    } else if kind.is_file() {
+      sync_file(&path)?;
+    }
+  }
+  sync_dir(dir)
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+  #[cfg(windows)]
+  let file = fs::OpenOptions::new().write(true).open(path)?;
+  #[cfg(not(windows))]
+  let file = fs::File::open(path)?;
+  file.sync_all()
+}
+
+/// The id a generation directory is named by.
+pub(crate) fn generation_name(dir: &Path) -> String {
+  dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// [`build_index_env`], recording the source the tree was taken from against the generation
+/// this very run committed (`source.rs`).
+pub fn build_index_from(
+  src: &Path,
+  out: &Path,
+  cache_mode: CacheMode,
+  policy: ParseHealthPolicy,
+  env: &vorpal_ingest::ExtractionEnv,
+  source: &source::SourceRecord,
+) -> Result<IndexReport, Box<dyn Error>> {
+  let report = build_index_env(src, out, cache_mode, policy, env)?;
+  source::record_source(out, &report.generation, source)?;
+  Ok(report)
+}
+
+/// `fsync` a directory so the entries created or renamed in it are durable (Unix only).
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+  #[cfg(unix)]
+  {
+    fs::File::open(dir)?.sync_all()
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = dir;
+    Ok(())
+  }
 }
 
 pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> io::Result<String> {
@@ -2014,6 +2123,15 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
   // very end of the build. The id remains a pure function of the artifact bytes — the
   // folding shape is an internal detail of this binary version (ids are content addresses,
   // not a cross-version interchange format; see docs/INDEX_FORMAT.md).
+  // Durability before publication (SEMANTIC_ENGINE §1, milestone 4): every artifact and
+  // every directory of the staged generation reaches stable storage BEFORE it is renamed
+  // into place and BEFORE `CURRENT` names it — a power loss (or a VM kill) can then leave
+  // `CURRENT` naming the prior generation or this complete one, never one whose bytes are
+  // missing. Unchanged buckets are hard links to inodes already durable from an earlier
+  // generation, so syncing them costs nothing.
+  vorpal_kg::phase_stamp("commit: sync start");
+  sync_tree(&staging)?;
+  vorpal_kg::phase_stamp("commit: sync done");
   vorpal_kg::phase_stamp("commit: content-id hash start");
   let id = generation_content_id(&staging)?;
   vorpal_kg::phase_stamp("commit: content-id hash done");
@@ -2033,6 +2151,7 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
       fs::remove_dir_all(&final_dir)?;
     }
     fs::rename(&staging, &final_dir)?;
+    sync_dir(&root.join("gen"))?;
   }
 
   // Carry the prior generation's lazy ANN tier forward (hardlink; copy as fallback) so an
@@ -2086,6 +2205,9 @@ pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> 
     file.sync_all()?;
   }
   fs::rename(&current_tmp, root.join("CURRENT"))?;
+  // The swap itself must be durable too: a crash after a reader saw the new pointer must
+  // not roll it back to the prior one on disk.
+  sync_dir(root)?;
 
   // GC: keep the new generation and the prior one; sweep everything else under gen/ —
   // superseded generations and dead staging dirs — skipping anything modified in the last two
@@ -2598,7 +2720,7 @@ impl EncoderCache {
 /// A failed open is a STATED degradation, never a failed search.
 fn open_selected_encoder(
   index_root: &Path,
-) -> (Option<Box<vorpal_ann::encoder::CodeEncoder>>, Option<String>) {
+) -> (Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>, Option<String>) {
   let selection = match encoder_selection(index_root) {
     Some(EncoderSelection::Off) => None, // deliberate per-index opt-out
     Some(EncoderSelection::Model(model_dir)) => Some(model_dir),
@@ -2606,8 +2728,8 @@ fn open_selected_encoder(
   };
   match selection {
     None => (None, None),
-    Some(model_dir) => match vorpal_ann::encoder::CodeEncoder::open(&model_dir) {
-      Ok(encoder) => (Some(Box::new(encoder)), None),
+    Some(model_dir) => match vorpal_ann::encoder::CodeEncoder::open_shared(&model_dir) {
+      Ok(encoder) => (Some(encoder), None),
       Err(reason) => (
         None,
         Some(format!("encoder disabled: {reason} ({})", model_dir.display())),
@@ -2755,7 +2877,7 @@ fn ensure_dense(
   index_dir: &Path,
   kg: &Kg,
   stamp: u64,
-  encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   cap_secs: Option<f64>,
 ) {
   let Some(encoder) = encoder else {
@@ -2980,7 +3102,7 @@ pub fn set_bm25_override(index_dir: &Path, enabled: bool, evidence: &str) -> Res
 fn ensure_ann(
   index_dir: &Path,
   selection: SemanticTier,
-  dense_encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  dense_encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   dense_budget: Option<f64>,
   text_index: bool,
   cancel: Option<&WarmCancel>,
@@ -3008,6 +3130,9 @@ fn ensure_ann(
     // missing on indexes warmed by older builds, or after a partial cleanup).
     if !postings::postings_are_fresh(index_dir, current) {
       postings::build_postings(&kg, index_dir, current)?;
+    }
+    if !textpostings::text_postings_are_fresh(index_dir, current) {
+      textpostings::build_text_postings(&kg, index_dir, current)?;
     }
     if cancelled() {
       return Ok(WarmOutcome::Cancelled);
@@ -3132,6 +3257,9 @@ fn ensure_ann(
   // name scan and stays exact.
   if !postings::postings_are_fresh(index_dir, current) {
     postings::build_postings(&kg, index_dir, current)?;
+  }
+  if !textpostings::text_postings_are_fresh(index_dir, current) {
+    textpostings::build_text_postings(&kg, index_dir, current)?;
   }
   if cancelled() {
     return Ok(WarmOutcome::Cancelled);
@@ -3946,7 +4074,13 @@ fn build_warm_root(index_root: &Path) -> io::Result<Option<WarmRoot>> {
 /// fresh sidecar exists and its per-corpus gate enabled it; when it fuses
 /// without BM25, an EMPTY fourth list holds BM25's position (an empty list adds
 /// no RRF mass), so ranks stay positional against this table.
-const SEARCH_CHANNELS: [&str; 6] = ["name", "vector", "graph", "bm25", "dense", "body"];
+const SEARCH_CHANNELS: [&str; 7] = ["name", "vector", "graph", "bm25", "dense", "body", "text"];
+/// The `bm25text` list's position in [`SEARCH_CHANNELS`] (the planner's lexical half).
+const TEXT_LIST: usize = 6;
+/// The planner's score fusion (SEMANTIC_ENGINE §3–§4.4): cosine + this weight × the
+/// definition-text BM25 score normalised by the query's best. Fixed BEFORE measuring
+/// (milestone 1's offline `hyb-score` arm), not tuned on the evaluation tasks.
+const HYBRID_TEXT_WEIGHT: f32 = 0.3;
 /// The body list's position in [`SEARCH_CHANNELS`]: definitions whose bodies hold every
 /// query word, from the text tier — present only when no definition NAME carried a word
 /// (the name and BM25 lists both came back empty), so every query with name evidence fuses
@@ -4795,6 +4929,93 @@ pub fn search_report_filtered(
   cached_searcher(index_dir)?.report(query, k, filter)
 }
 
+/// Seed a NEW index root `out` from an existing root `seed` (SEMANTIC_ENGINE §4.3,
+/// per-workspace roots): the seed's current generation directory is hard-linked into
+/// `out/gen/<id>` (copied where links are refused) and `out/CURRENT` names it. The next
+/// `build_index` into `out` then starts from that generation — products replay by stat,
+/// or by content when the stat changed (a fresh copy of the tree), and the generation's
+/// sidecars carry. Only the generation directory is shared: it is immutable (artifacts are
+/// replaced by rename, never written in place), so the seed can never be changed through
+/// `out`. Refuses when `out` already holds an index.
+pub fn seed_index_root(seed: &Path, out: &Path) -> io::Result<String> {
+  if out.join("CURRENT").exists() {
+    return Err(io::Error::other(format!("{} already holds an index; not seeding", out.display())));
+  }
+  let pointer = fs::read_to_string(seed.join("CURRENT"))?;
+  let rel = pointer.trim();
+  let Some(id) = rel.strip_prefix("gen/").filter(|id| !id.is_empty() && !id.contains('/')) else {
+    return Err(io::Error::other(format!("{}: CURRENT does not name a generation", seed.display())));
+  };
+  fn link_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+      let entry = entry?;
+      let (src, dst) = (entry.path(), to.join(entry.file_name()));
+      if entry.file_type()?.is_dir() {
+        link_tree(&src, &dst)?;
+      } else if fs::hard_link(&src, &dst).is_err() {
+        fs::copy(&src, &dst)?;
+      }
+    }
+    Ok(())
+  }
+  let staging = out.join("gen").join(format!(".seed-{}-{}", std::process::id(), staging_nonce()));
+  link_tree(&seed.join(rel), &staging)?;
+  sync_tree(&staging)?;
+  fs::rename(&staging, out.join("gen").join(id))?;
+  sync_dir(&out.join("gen"))?;
+  let tmp = out.join("CURRENT.tmp");
+  {
+    let mut file = fs::File::create(&tmp)?;
+    io::Write::write_all(&mut file, format!("gen/{id}\n").as_bytes())?;
+    file.sync_all()?;
+  }
+  fs::rename(&tmp, out.join("CURRENT"))?;
+  sync_dir(out)?;
+  Ok(id.to_string())
+}
+
+/// The budgeted context pack for `task` (`context.rs`) from the cached searcher of
+/// `index_dir` — the library entry Loom's context tool and Vorpal's MCP `context` share.
+pub fn context_pack(
+  index_dir: &Path,
+  task: &str,
+  budget_tokens: usize,
+  filter: &SearchFilter,
+) -> Result<context::ContextPack, Box<dyn Error>> {
+  context_pack_pinned(index_dir, task, budget_tokens, filter, &source::SourcePin::default())
+}
+
+/// [`context_pack`] refusing unless the index serves what `pin` requires. The check and the
+/// answer use ONE opened generation, so a rebuild between them cannot slip another in.
+pub fn context_pack_pinned(
+  index_dir: &Path,
+  task: &str,
+  budget_tokens: usize,
+  filter: &SearchFilter,
+  pin: &source::SourcePin,
+) -> Result<context::ContextPack, Box<dyn Error>> {
+  let searcher = cached_searcher(index_dir)?;
+  pin.check(index_dir, &searcher.generation())?;
+  let mut pack = searcher.context(task, budget_tokens, filter)?;
+  pack.source = source::sources_of(index_dir, &pack.generation).pop();
+  Ok(pack)
+}
+
+/// [`search_report_filtered`] under the same requirement, with the generation that answered.
+pub fn search_report_pinned(
+  index_dir: &Path,
+  query: &str,
+  k: usize,
+  filter: &SearchFilter,
+  pin: &source::SourcePin,
+) -> Result<(String, records::SearchReport), Box<dyn Error>> {
+  let searcher = cached_searcher(index_dir)?;
+  let generation = searcher.generation();
+  pin.check(index_dir, &generation)?;
+  Ok((generation, searcher.report(query, k, filter)?))
+}
+
 /// [`search_report_filtered`] with the semantic candidate pool served by the daemon's
 /// LIVE ANN tier — pool sizing mirrors the persisted dispatch, and the query vector
 /// comes from the searcher's own embedder so live rows and rerank rows share one model.
@@ -5119,6 +5340,10 @@ impl Searcher {
   }
 }
 
+/// Per-channel ranked lists by channel name (the task-level eval seam).
+#[cfg(feature = "bench-internals")]
+pub type NamedLists = Vec<(&'static str, Vec<u64>)>;
+
 pub struct Searcher {
   generation_dir: PathBuf,
   kg: Kg,
@@ -5158,7 +5383,7 @@ pub struct Searcher {
   /// `encoder.dir` selection. `None` = unconfigured, or the open failed — then the
   /// reason is stated in `encoder_note` and searches keep serving the fused
   /// ranking (an optional tier may degrade, never fail a search).
-  encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+  encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
   /// Present exactly when an encoder SELECTION could not be honored (stated
   /// degradation — surfaced by [`Searcher::encoder_status`]).
   encoder_note: Option<String>,
@@ -5179,6 +5404,9 @@ pub struct Searcher {
   /// effect (autowarm) so queries take the exact reference paths only. Set by
   /// [`Searcher::open_exact`]; never used in serving.
   exact_only: bool,
+  /// The definition-text lexical tier (`textpostings.rs`, the `bm25text` channel) —
+  /// present only when fresh for this generation; absent → the channel is left out.
+  text: Option<textpostings::TextPostings>,
 }
 
 impl Searcher {
@@ -5193,7 +5421,7 @@ impl Searcher {
   /// encoder the warm resolved from the root.
   fn open_with_encoder(
     index_dir: &Path,
-    encoder: Option<Box<vorpal_ann::encoder::CodeEncoder>>,
+    encoder: Option<std::sync::Arc<vorpal_ann::encoder::CodeEncoder>>,
     encoder_note: Option<String>,
   ) -> Result<Searcher, Box<dyn Error>> {
     // Pin the generation for the handle's lifetime: an immutable, content-addressed snapshot,
@@ -5230,6 +5458,7 @@ impl Searcher {
       .unwrap_or(false);
     let (dense, dense_enabled, dense_eligible) =
       load_dense_sidecar(index_dir, &generation_dir, stamp, encoder.as_deref());
+    let text = textpostings::TextPostings::load(&generation_dir).filter(|t| t.stamp() == stamp);
     Ok(Searcher {
       generation_dir,
       kg,
@@ -5249,6 +5478,7 @@ impl Searcher {
       dense_enabled,
       dense_eligible,
       exact_only: false,
+      text,
     })
   }
 
@@ -5279,6 +5509,7 @@ impl Searcher {
     let (encoder, encoder_note) = open_selected_encoder(index_dir);
     let (dense, dense_enabled, dense_eligible) =
       load_dense_sidecar(index_dir, &generation_dir, stamp, encoder.as_deref());
+    let text = textpostings::TextPostings::load(&generation_dir).filter(|t| t.stamp() == stamp);
     Ok(Searcher {
       generation_dir,
       kg,
@@ -5298,6 +5529,7 @@ impl Searcher {
       dense_enabled,
       dense_eligible,
       exact_only: true,
+      text,
     })
   }
 
@@ -5397,7 +5629,8 @@ impl Searcher {
     }
   }
 
-  /// The fixed-order QUERY embedding for the dense channel — computed ONCE per
+  /// The QUERY embedding for the dense channel (fixed-order on the CPU unless the server
+  /// asked for the device, see `CodeEncoder::embed_query_serving`) — computed ONCE per
   /// search and handed to the rerank too (`rerank_with_encoder`), so the channel
   /// adds no encoder work beyond the sidecar scan. `None` = the channel is off
   /// for this handle (no fresh sidecar, gate off, or no encoder); a runtime embed
@@ -5406,7 +5639,7 @@ impl Searcher {
     if !self.dense_enabled || self.dense.is_none() {
       return None;
     }
-    self.encoder.as_ref()?.embed_query(query).ok()
+    self.encoder.as_ref()?.embed_query_serving(query).ok()
   }
 
   /// Which warm tiers this handle holds, as `(ann, postings)` — fresh-and-open vs
@@ -5415,6 +5648,33 @@ impl Searcher {
   #[cfg(feature = "bench-internals")]
   pub fn tiers(&self) -> (bool, bool) {
     (self.ann.is_some(), self.postings.get().is_some())
+  }
+
+  /// Every channel's own ranked candidate list for one query, by name (the
+  /// [`SEARCH_CHANNELS`] order), at a caller-chosen pool depth — what the task-level
+  /// eval scores as single-channel arms. BM25 is computed regardless of the
+  /// per-corpus gate, and the dense list whenever the handle has a sidecar, so an
+  /// arm can be measured even where production fusion leaves it out. Bench-only.
+  #[cfg(feature = "bench-internals")]
+  pub fn channel_lists_for_eval(&self, query: &str, pool: usize) -> Result<NamedLists, Box<dyn Error>> {
+    let dense_query = self.dense_query(query);
+    let c = self.channel_lists_with_bm25(
+      query,
+      pool,
+      &SearchFilter::default(),
+      true,
+      None,
+      dense_query.as_deref(),
+    )?;
+    Ok(vec![
+      ("name", c.named),
+      ("vector", c.semantic),
+      ("graph", c.by_degree),
+      ("bm25", c.bm25),
+      ("dense", c.dense),
+      ("body", c.body),
+      ("text", self.text_ranked(query, pool).into_iter().map(|(id, _)| id).collect()),
+    ])
   }
 
   /// The dense sidecar this handle holds — `(covered rows, channel on)` — or
@@ -5854,6 +6114,10 @@ impl Searcher {
       None,
       dense_query.as_deref(),
     )?;
+    if let Some(planned) = self.planned(query, k, filter, &channels, dense_query.as_deref())? {
+      vorpal_kg::phase_stamp("search: planned");
+      return Ok(planned);
+    }
     let lists = self.fused_lists(channels, dense_query.is_some(), k);
     vorpal_kg::phase_stamp("search: lists ready");
     let fused = self.fuse(&lists, k);
@@ -5861,6 +6125,182 @@ impl Searcher {
     let out = self.rerank_with_encoder(query, fused, dense_query);
     vorpal_kg::phase_stamp("search: reranked");
     Ok(out)
+  }
+
+  /// The generation this handle answers from.
+  pub fn generation(&self) -> String {
+    generation_name(&self.generation_dir)
+  }
+
+  /// The `bm25text` channel's scored list (definition-text BM25, `textpostings.rs`):
+  /// empty when the tier is absent or stale for this generation.
+  pub fn text_ranked(&self, query: &str, pool: usize) -> Vec<(u64, f32)> {
+    match &self.text {
+      Some(text) => text.ranked(query, pool, |_| true),
+      None => Vec::new(),
+    }
+  }
+
+  /// The query planner (SEMANTIC_ENGINE §4.4, milestone 3): what a ranking is made of,
+  /// decided per query from what the tiers can say.
+  ///
+  /// 1. **Exact names first.** Name-channel hits whose name IS the query (string-equal
+  ///    ignoring case, or the same token set) are pinned on top — the short-query
+  ///    supremacy the name channel always had — ordered among themselves by their fused
+  ///    evidence (a struct and the fields named after it share the exact name).
+  /// 2. **Descriptive evidence by score.** The definition-text BM25 list (`bm25text`) and
+  ///    the dense sidecar's cosine list fuse by SCORE, `cos + HYBRID_TEXT_WEIGHT ·
+  ///    bm25/max` (a candidate the dense list did not reach takes that list's lowest
+  ///    cosine; without a sidecar the text score alone orders); a name holding every
+  ///    query word adds `HYBRID_TEXT_WEIGHT` — the weight of the best text hit. Milestone 1 measured rank
+  ///    fusion with the older lists dragging a strong dense list down by half; score
+  ///    fusion of these two was the best or tied-best arm on every task set.
+  /// 3. **The older lists as the recall tail.** Everything the previous fusion found that
+  ///    1–2 did not place follows in its RRF order, so the planner never loses a hit.
+  ///
+  /// `None` — neither the text tier nor a dense list answered (tiers not warm, or a query
+  /// with no indexable word): the caller runs the previous fusion unchanged. The
+  /// encoder rerank does not run on planned rankings: its signal is the dense cosine
+  /// already fused here, at 1.6–1.8 s per query on CPU (§3.2). `VORPAL_SEARCH_PLANNER=off`
+  /// restores the previous ranking for comparison.
+  fn planned(
+    &self,
+    query: &str,
+    k: usize,
+    filter: &SearchFilter,
+    channels: &Channels,
+    dense_query: Option<&[f32]>,
+  ) -> Result<Option<Vec<FusedHit>>, Box<dyn Error>> {
+    if std::env::var_os("VORPAL_SEARCH_PLANNER").is_some_and(|v| v == "off") {
+      return Ok(None);
+    }
+    let kg = &self.kg;
+    let compiled = CompiledSearchFilter::compile(filter)?;
+    let admit = |id: u64| filter.is_empty() || compiled.admits(kg, id);
+    let depth = rerank_pool(k).max(4 * k).max(200);
+    let text: Vec<(u64, f32)> = match &self.text {
+      Some(tier) => tier.ranked(query, depth, |id| admit(u64::from(id))),
+      None => Vec::new(),
+    };
+    let dense: Vec<(u64, f32)> = match (dense_query, &self.dense) {
+      (Some(q), Some(sidecar)) if self.dense_enabled => sidecar.search_scored(q, depth, &|id| admit(id)),
+      _ => Vec::new(),
+    };
+    if text.is_empty() && dense.is_empty() {
+      return Ok(None);
+    }
+    // 1. Exact names.
+    let query_tokens = {
+      let mut t = vorpal_ann::tokenize(query);
+      t.sort_unstable();
+      t.dedup();
+      t
+    };
+    let folded = query.trim().to_lowercase();
+    let pinned: Vec<u64> = channels
+      .named
+      .iter()
+      .copied()
+      .filter(|&id| {
+        kg.node(NodeId::new(id)).is_some_and(|view| {
+          let mut tokens = vorpal_ann::tokenize(view.name);
+          tokens.sort_unstable();
+          tokens.dedup();
+          view.name.to_lowercase() == folded || (!tokens.is_empty() && tokens == query_tokens)
+        })
+      })
+      .collect();
+    // 2. Score fusion of text and dense.
+    let text_max = text.first().map_or(1.0, |&(_, s)| s.max(f32::MIN_POSITIVE));
+    let cos_floor = dense.last().map_or(0.0, |&(_, c)| c);
+    let mut fused: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    if dense.is_empty() {
+      for &(id, s) in &text {
+        fused.insert(id, s / text_max);
+      }
+    } else {
+      let cos: std::collections::HashMap<u64, f32> = dense.iter().copied().collect();
+      for &(id, c) in &dense {
+        fused.insert(id, c);
+      }
+      for &(id, s) in &text {
+        let base = cos.get(&id).copied().unwrap_or(cos_floor);
+        fused.insert(id, base + HYBRID_TEXT_WEIGHT * s / text_max);
+      }
+    }
+    // Name evidence: a name holding every query word (the name channel's population)
+    // weighs as much as the query's best definition-text hit — the same lexical
+    // evidence, measured on the name alone: 1.0 where the text score orders alone,
+    // HYBRID_TEXT_WEIGHT beside a dense list. Fixed by that equivalence, not tuned.
+    let (floor, best_text) = if dense.is_empty() { (0.0, 1.0) } else { (cos_floor, HYBRID_TEXT_WEIGHT) };
+    for &id in &channels.named {
+      *fused.entry(id).or_insert(floor) += best_text;
+    }
+    let mut scored: Vec<(u64, f32)> = fused.iter().map(|(&id, &s)| (id, s)).collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    // Exact names in order of their own evidence (several definitions can share the
+    // query's exact name — a struct and the fields and locals named after it).
+    let mut pinned = pinned;
+    let name_rank: std::collections::HashMap<u64, usize> =
+      channels.named.iter().enumerate().map(|(rank, &id)| (id, rank)).collect();
+    pinned.sort_by(|a, b| {
+      let (sa, sb) = (fused.get(a).copied().unwrap_or(floor), fused.get(b).copied().unwrap_or(floor));
+      sb.total_cmp(&sa).then(name_rank.get(a).cmp(&name_rank.get(b)))
+    });
+    // 3. The previous fusion as the recall tail.
+    let lists = vec![
+      channels.named.clone(),
+      channels.semantic.clone(),
+      channels.by_degree.clone(),
+      channels.bm25.clone(),
+      Vec::new(),
+      channels.body.clone(),
+    ];
+    let tail = rrf_fuse_explained(&lists, depth);
+    // Provenance: every hit's rank in every channel it appears in.
+    let position = |list: &[u64]| -> std::collections::HashMap<u64, usize> {
+      list.iter().enumerate().map(|(rank, &id)| (id, rank)).collect()
+    };
+    let dense_ids: Vec<u64> = dense.iter().map(|&(id, _)| id).collect();
+    let text_ids: Vec<u64> = text.iter().map(|&(id, _)| id).collect();
+    let maps = [
+      position(&channels.named),
+      position(&channels.semantic),
+      position(&channels.by_degree),
+      position(&channels.bm25),
+      position(&dense_ids),
+      position(&channels.body),
+      position(&text_ids),
+    ];
+    debug_assert_eq!(maps.len(), SEARCH_CHANNELS.len());
+    debug_assert_eq!(TEXT_LIST, 6);
+    let ranks_of = |id: u64| -> Vec<Option<usize>> { maps.iter().map(|m| m.get(&id).copied()).collect() };
+    let top = scored.first().map_or(1.0, |&(_, s)| s);
+    let mut out: Vec<FusedHit> = Vec::with_capacity(k);
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for (i, &id) in pinned.iter().enumerate() {
+      if out.len() < k && admit(id) && seen.insert(id) {
+        // Above every fused score, in name-channel order.
+        out.push((id, top + 1.0 - i as f32 * 1e-3, ranks_of(id)));
+      }
+    }
+    for &(id, score) in &scored {
+      if out.len() >= k {
+        break;
+      }
+      if seen.insert(id) {
+        out.push((id, score, ranks_of(id)));
+      }
+    }
+    for (id, score, _) in tail {
+      if out.len() >= k {
+        break;
+      }
+      if seen.insert(id) {
+        out.push((id, score, ranks_of(id)));
+      }
+    }
+    Ok(Some(out))
   }
 
   /// The stated reason a configured encoder is NOT active (`None` = active, or no

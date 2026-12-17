@@ -290,9 +290,10 @@ pub(crate) fn try_respan_compose(
   )?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
-  commit_generation(out, prior, staging)?;
+  let generation = commit_generation(out, prior, staging)?;
   let nodes = vorpal_kg::Kg::peek_node_count(&vorpal_kg::resolve_index_dir(out)).unwrap_or(0);
   Ok(Some(IndexReport {
+    generation,
     // The compose re-extracted the changed files and committed a NEW generation. The
     // edges are a byte-identical carry, but the NODE STORE is not: every respanned row
     // has new span columns. `graph_reused` promises a serving daemon that its loaded
@@ -826,9 +827,10 @@ pub(crate) fn try_defs_stable_compose(
   writer.finish_with(fresh, manifest.entries().iter().map(|e| e.path.clone()))?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
-  commit_generation(out, prior, staging)?;
+  let generation = commit_generation(out, prior, staging)?;
   let nodes = vorpal_kg::Kg::peek_node_count(&vorpal_kg::resolve_index_dir(out)).unwrap_or(0);
   Ok(Some(IndexReport {
+    generation,
     reused: false,
     // The graph CHANGED (the edited files' edges re-derived; pair diffs may reach
     // further) — this is a real semantic build, scoped to the closure.
@@ -1430,10 +1432,11 @@ pub(crate) fn try_defs_changed_compose(
   writer.finish_with(fresh, manifest.entries().iter().map(|e| e.path.clone()))?;
   crate::trigrams::finish_compose_delta(text_delta, &staging);
   manifest.save(&staging.join("manifest.bin"))?;
-  commit_generation(out, prior, staging)?;
+  let generation = commit_generation(out, prior, staging)?;
   let nodes = vorpal_kg::Kg::peek_node_count(&vorpal_kg::resolve_index_dir(out)).unwrap_or(0);
   let edited_count = sealed.len() as u64;
   Ok(Some(IndexReport {
+    generation,
     reused: false,
     graph_reused: false,
     cache_mode: cache_mode_label,

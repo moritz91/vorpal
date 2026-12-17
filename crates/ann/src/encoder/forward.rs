@@ -55,6 +55,11 @@ pub enum GemmPath<'a> {
   /// parity bound as `Throughput`. A runtime fault degrades THAT call and every
   /// later one to `Throughput` with the reason recorded on the handle.
   Gpu(&'a GpuGemm),
+  /// The whole forward on an NVIDIA device, its libraries loaded at run time
+  /// (`forward_cuda.rs`) — same admissibility and parity bound. A fault degrades THAT
+  /// batch and every later one to `Throughput`; so does, for that batch alone, a
+  /// sequence longer than the rung takes.
+  Cuda(&'a super::forward_cuda::CudaEncoder),
   /// int8 weights (per-output-row max-abs, quantized at first use) × int8
   /// activations (per row, per GEMM), exact i32 dots (`gemm_i8`: NEON `sdot`,
   /// AVX-512-VNNI, AVX-VNNI, AVX2 `pmaddwd`, portable). Doc-side only — its
@@ -68,6 +73,7 @@ impl PartialEq for GemmPath<'_> {
     match (self, other) {
       (GemmPath::FixedOrder, GemmPath::FixedOrder) | (GemmPath::Throughput, GemmPath::Throughput) => true,
       (GemmPath::Gpu(a), GemmPath::Gpu(b)) => std::ptr::eq(*a, *b),
+      (GemmPath::Cuda(a), GemmPath::Cuda(b)) => std::ptr::eq(*a, *b),
       _ => false,
     }
   }
@@ -89,6 +95,7 @@ impl GemmPath<'_> {
       GemmPath::FixedOrder => "fixed-order",
       GemmPath::Throughput => Self::throughput_label(),
       GemmPath::Gpu(_) => "wgpu-compute",
+      GemmPath::Cuda(_) => "cuda-forward",
       GemmPath::Int8 => super::gemm_i8::detect().label(),
     }
   }
@@ -301,7 +308,8 @@ fn gemm(
   }
   match path {
     GemmPath::FixedOrder => gemm_fixed_order(x, dim_in, w, rows_out, out),
-    GemmPath::Throughput => gemm_throughput(x, dim_in, w, rows_out, rows, out)?,
+    // `Cuda` never reaches a single GEMM: its forward is whole (`forward_batch_with`).
+    GemmPath::Throughput | GemmPath::Cuda(_) => gemm_throughput(x, dim_in, w, rows_out, rows, out)?,
     // The ladder's runtime step: a GPU fault retires the rung (stated reason on
     // the handle, surfaced by the sidecar record) and this GEMM — plus every
     // later one — runs on the next rung. The fill never fails because of the GPU.
@@ -456,24 +464,68 @@ fn gemm_throughput(
 
 /// Eight fixed f32 lanes over ascending d, reduced pairwise in fixed order, scalar
 /// tail; rows of `out` are independent (rayon-safe, bit-stable at any thread count).
+/// The fixed-order kernel's eight lane accumulators over `x · w` (both a multiple of
+/// [`GEMM_LANES`] long): lane `l` is the fused multiply-add chain over elements
+/// `l, l+8, l+16, …` in order. On x86-64 with FMA this runs as `vfmadd` on one 256-bit
+/// register — the same exactly-rounded fused operation per lane, in the same order, so
+/// the bits equal the portable form's (which, without a compile-time FMA target, calls
+/// the `fmaf` library routine per element and dominates a short query's latency).
+#[inline]
+fn fixed_lanes(x: &[f32], w: &[f32]) -> [f32; GEMM_LANES] {
+  #[cfg(target_arch = "x86_64")]
+  {
+    static FMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FMA.get_or_init(|| is_x86_feature_detected!("avx") && is_x86_feature_detected!("fma")) {
+      // SAFETY: AVX and FMA were detected on this CPU.
+      return unsafe { fixed_lanes_fma(x, w) };
+    }
+  }
+  let mut lanes = [0.0f32; GEMM_LANES];
+  for (x_block, w_block) in x.chunks_exact(GEMM_LANES).zip(w.chunks_exact(GEMM_LANES)) {
+    for lane in 0..GEMM_LANES {
+      lanes[lane] = x_block[lane].mul_add(w_block[lane], lanes[lane]);
+    }
+  }
+  lanes
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx,fma")]
+unsafe fn fixed_lanes_fma(x: &[f32], w: &[f32]) -> [f32; GEMM_LANES] {
+  use std::arch::x86_64::{_mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm256_storeu_ps};
+  const _: () = assert!(GEMM_LANES == 8, "one 256-bit register holds the eight lanes");
+  let mut acc = _mm256_setzero_ps();
+  for (x_block, w_block) in x.chunks_exact(GEMM_LANES).zip(w.chunks_exact(GEMM_LANES)) {
+    // SAFETY: each block is exactly eight f32 (chunks_exact).
+    let (xv, wv) = unsafe { (_mm256_loadu_ps(x_block.as_ptr()), _mm256_loadu_ps(w_block.as_ptr())) };
+    acc = _mm256_fmadd_ps(xv, wv, acc);
+  }
+  let mut lanes = [0.0f32; GEMM_LANES];
+  // SAFETY: `lanes` holds eight f32.
+  unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), acc) };
+  lanes
+}
+
 pub(super) fn gemm_fixed_order(x: &[f32], dim_in: usize, w: &[f32], rows_out: usize, out: &mut [f32]) {
-  out
-    .par_chunks_mut(rows_out)
-    .enumerate()
-    .for_each(|(s, out_row)| {
-      let x_row = &x[s * dim_in..(s + 1) * dim_in];
-      let blocks = dim_in / GEMM_LANES * GEMM_LANES;
-      for (o, slot) in out_row.iter_mut().enumerate() {
-        let w_row = &w[o * dim_in..(o + 1) * dim_in];
-        let mut lanes = [0.0f32; GEMM_LANES];
-        for (x_block, w_block) in x_row[..blocks]
-          .chunks_exact(GEMM_LANES)
-          .zip(w_row[..blocks].chunks_exact(GEMM_LANES))
-        {
-          for lane in 0..GEMM_LANES {
-            lanes[lane] = x_block[lane].mul_add(w_block[lane], lanes[lane]);
-          }
-        }
+  // Weight-stationary: work splits over blocks of OUTPUTS, and each weight row is
+  // used for every token row while it is in L1 — the weights stream from memory once
+  // per GEMM instead of once per token (a short query is memory-bound otherwise: the
+  // ~0.5 GB of f32 weights read per token). Every output element is still ONE
+  // reduction in the fixed lane order below, computed whole by one thread, so the bits
+  // depend neither on the split nor on the thread count (the fixed-order law; pinned by
+  // tests/encoder.rs). Results land output-major in a scratch buffer, then transpose.
+  const OUTPUTS_PER_TASK: usize = 16;
+  let rows = out.len() / rows_out;
+  let blocks = dim_in / GEMM_LANES * GEMM_LANES;
+  let mut by_output = vec![0.0f32; rows * rows_out];
+  by_output.par_chunks_mut(rows * OUTPUTS_PER_TASK).enumerate().for_each(|(task, slots)| {
+    let first = task * OUTPUTS_PER_TASK;
+    for (local, column) in slots.chunks_mut(rows).enumerate() {
+      let o = first + local;
+      let w_row = &w[o * dim_in..(o + 1) * dim_in];
+      for (s, slot) in column.iter_mut().enumerate() {
+        let x_row = &x[s * dim_in..(s + 1) * dim_in];
+        let lanes = fixed_lanes(&x_row[..blocks], &w_row[..blocks]);
         let mut total = ((lanes[0] + lanes[4]) + (lanes[1] + lanes[5]))
           + ((lanes[2] + lanes[6]) + (lanes[3] + lanes[7]));
         for (a, b) in x_row[blocks..].iter().zip(&w_row[blocks..]) {
@@ -481,7 +533,13 @@ pub(super) fn gemm_fixed_order(x: &[f32], dim_in: usize, w: &[f32], rows_out: us
         }
         *slot = total;
       }
-    });
+    }
+  });
+  out.par_chunks_mut(rows_out).enumerate().for_each(|(s, out_row)| {
+    for (o, slot) in out_row.iter_mut().enumerate() {
+      *slot = by_output[o * rows + s];
+    }
+  });
 }
 
 /// CLS embedding (pre-normalization) for one token sequence — the batch form with
@@ -540,6 +598,24 @@ pub fn forward_batch_with(
     offsets.push(offsets[offsets.len() - 1] + ids.len());
   }
   let total = offsets[offsets.len() - 1];
+  // The CUDA rung runs the whole batch on the device; what it cannot take (or faults on)
+  // runs on the next rung from here on.
+  let path = match path {
+    GemmPath::Cuda(cuda) => {
+      if cuda.takes(longest) {
+        let mut clock = StageClock::new();
+        match clock.time(|c| &mut c.gemm, || cuda.forward(sequences)) {
+          Ok(rows) => {
+            clock.report(path, total);
+            return Ok(rows);
+          }
+          Err(reason) => cuda.retire(reason),
+        }
+      }
+      GemmPath::Throughput
+    }
+    other => other,
+  };
   // Per global row: (sequence start, sequence end) — attention's block bounds.
   let mut bounds = vec![(0u32, 0u32); total];
   for window in offsets.windows(2) {
@@ -709,7 +785,7 @@ pub fn forward_batch_with(
         .mlp(&x, dim, layer.fc11, layer.fc12, layer.fc2, weights.inner, total, &mut mlp_out)
         .map_err(|reason| gpu.retire(reason))
         .is_ok(),
-      GemmPath::FixedOrder | GemmPath::Throughput | GemmPath::Int8 => false,
+      GemmPath::FixedOrder | GemmPath::Throughput | GemmPath::Cuda(_) | GemmPath::Int8 => false,
     });
     if !fused {
       clock.time(|c| &mut c.gemm, || {
@@ -732,7 +808,7 @@ pub fn forward_batch_with(
                 *y = (*y as f64 * (g / (1.0 + (-g).exp()))) as f32;
               }
             }
-            GemmPath::Throughput | GemmPath::Gpu(_) | GemmPath::Int8 => {
+            GemmPath::Throughput | GemmPath::Gpu(_) | GemmPath::Cuda(_) | GemmPath::Int8 => {
               for (y, gate) in y_row.iter_mut().zip(gate_row) {
                 let g = *gate;
                 *y *= g / (1.0 + exp_fast(-g));

@@ -85,6 +85,20 @@ pub struct IndexArg {
   /// fast-stat, which trusts size+mtime outside the racy window.
   #[clap(long)]
   verify: bool,
+  /// Seed a new index from another index root's current generation (hard links) before
+  /// building: a workspace copy of a tree starts from the main tree's index, reusing every
+  /// unchanged file's extraction by content. Refused if the index already exists.
+  #[clap(long, value_name = "INDEX_ROOT")]
+  seed_from: Option<PathBuf>,
+  /// Record the VCS revision this tree was taken from; answers then name it.
+  #[clap(long)]
+  revision: Option<String>,
+  /// The workspace the tree belongs to (with --revision).
+  #[clap(long, requires = "revision")]
+  workspace: Option<String>,
+  /// The tree carries changes on top of --revision.
+  #[clap(long, requires = "revision")]
+  dirty: bool,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -613,6 +627,11 @@ pub fn run_index(arg: IndexArg, project: Result<ProjectConfig>) -> Result<ExitCo
   // faults and ~4 s of avoidable system CPU per kernel build, BENCHMARKS.md 2026-09-06).
   vorpal_index::retain_dirty_pages_for_batch_run();
   let out = arg.out.unwrap_or_else(|| arg.src.join(DEFAULT_INDEX_DIR));
+  if let Some(seed) = &arg.seed_from {
+    let id = vorpal_index::seed_index_root(seed, &out)
+      .with_context(|| format!("seeding {} from {}", out.display(), seed.display()))?;
+    println!("seeded from {} (generation {id})", seed.display());
+  }
   let mode = if arg.verify {
     vorpal_index::CacheMode::Verified
   } else {
@@ -658,10 +677,17 @@ pub fn run_index(arg: IndexArg, project: Result<ProjectConfig>) -> Result<ExitCo
   // Custom/dynamic languages were registered at CLI setup (the one-shot dlopen); here their
   // configured outline rules extend extraction (F-M3). No project config = bundled behavior.
   let env = extraction_env_from_project(project.as_ref())?;
-  let report =
-    vorpal_index::build_index_env(&arg.src, &out, mode, Default::default(), &env)
-      .map_err(boxed)
-      .with_context(|| format!("indexing {}", arg.src.display()))?;
+  let source = arg.revision.map(|revision| vorpal_index::source::SourceRecord {
+    revision,
+    workspace: arg.workspace,
+    dirty: arg.dirty,
+  });
+  let report = match &source {
+    Some(source) => vorpal_index::build_index_from(&arg.src, &out, mode, Default::default(), &env, source),
+    None => vorpal_index::build_index_env(&arg.src, &out, mode, Default::default(), &env),
+  }
+  .map_err(boxed)
+  .with_context(|| format!("indexing {}", arg.src.display()))?;
   if report.reused {
     if report.indexed > 0 {
       // The stamp-only cutoff: files re-extracted and proven extraction-identical, stamps

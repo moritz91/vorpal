@@ -227,9 +227,13 @@ const PINNED_BASELINES: &[(Class, usize, u32)] = &[
   // CI and macOS split one Paraphrase rank apart — absolute temp-prefix TOKENS were
   // entering File-node embeddings and nudging near-ties (CI read 9, macOS 8, a scratch
   // variant 10). On the invariant corpus the original Stage-0 floor holds exactly.
-  (Class::Paraphrase, 0, 8),
-  (Class::SparseName, 0, 6),
-  (Class::Conjunctive, 2, 66),
+  // 2026-12-16, re-pinned by the semantic engine's milestone 3 (docs/wip/SEMANTIC_ENGINE.md
+  // §4.4, §10): the definition-text BM25 tier (`textpostings.rs`) under the query
+  // planner's score fusion. Was paraphrase 0/8, sparse-name 0/6, conjunctive 2/66; every
+  // other class unchanged at full recall and MRR 1.00.
+  (Class::Paraphrase, 1, 22),
+  (Class::SparseName, 2, 41),
+  (Class::Conjunctive, 2, 100),
 ];
 
 /// Score one ranking (names in rank order) against the labels: (all-relevant-in-top-k,
