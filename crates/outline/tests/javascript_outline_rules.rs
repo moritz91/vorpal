@@ -146,3 +146,14 @@ fn a_file_wrapped_in_a_function_has_its_definitions() {
 "#;
   common::assert_outline_snapshot(SupportLang::JavaScript, JAVASCRIPT_RULES, WRAPPED, expected);
 }
+
+/// An exported binding is a definition with or without its semicolon.
+#[test]
+fn exports_without_semicolons_are_definitions() {
+  common::assert_outline_snapshot(
+    SupportLang::JavaScript,
+    JAVASCRIPT_RULES,
+    "export const render = (state) => state\nexport let count = 0\nexport const done = true;\n",
+    "\n- Constant item exported render\n- Variable item exported count\n- Constant item exported done\n",
+  );
+}

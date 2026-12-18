@@ -81,6 +81,11 @@ pub struct SymbolTable<'i> {
   /// local definitions (which shadow imports) and before global visibility. Probed, never
   /// iterated, so map order is never observed.
   import_bindings: FxHashMap<(NameId<'i>, NameId<'i>), NodeId>,
+  /// A file's node → its path, for the files an import binds a whole module to
+  /// (`import * as U from './u'`): a call `U.f()` then looks in that file.
+  module_files: FxHashMap<NodeId, NameId<'i>>,
+  /// A module file's `export * from './other'`: the files it passes on everything of.
+  star_exports: FxHashMap<NameId<'i>, Vec<NameId<'i>>>,
   /// Basename → every indexed file carrying it, as `(full path text, node)`, sorted by
   /// path at finalize — the candidate pool for root-relative import suffix matching
   /// ([`SymbolTable::file_by_suffix`]).
@@ -214,6 +219,85 @@ impl<'i> SymbolTable<'i> {
   /// The node `path`'s import of `name` provably resolved to, if any.
   pub fn import_binding(&self, path: NameId<'i>, name: NameId<'i>) -> Option<NodeId> {
     self.import_bindings.get(&(path, name)).copied()
+  }
+
+  /// How many names are bound by imports.
+  pub(crate) fn import_binding_count(&self) -> usize {
+    self.import_bindings.len()
+  }
+
+  /// Add bindings found after the first pass (re-exports followed); existing ones stay.
+  pub(crate) fn extend_import_bindings(&mut self, more: impl IntoIterator<Item = ((NameId<'i>, NameId<'i>), NodeId)>) {
+    for (key, target) in more {
+      self.import_bindings.entry(key).or_insert(target);
+    }
+  }
+
+  /// Install the module-file map and the star re-exports (see the fields' docs).
+  pub(crate) fn set_modules(&mut self, files: FxHashMap<NodeId, NameId<'i>>, stars: FxHashMap<NameId<'i>, Vec<NameId<'i>>>) {
+    self.module_files = files;
+    self.star_exports = stars;
+  }
+
+  /// Every indexed file as `(path, node)`.
+  pub(crate) fn file_nodes(&self) -> impl Iterator<Item = (NameId<'i>, NodeId)> + '_ {
+    self.files.iter().map(|(path, node)| (*path, *node))
+  }
+
+  /// The path of `node` when it is a file an import binds a whole module to.
+  pub fn module_file(&self, node: NodeId) -> Option<NameId<'i>> {
+    self.module_files.get(&node).copied()
+  }
+
+  /// The top-level definition named `name` in the file at `file`. Several of the same kind
+  /// are one definition's overload signatures and body (TypeScript): the last, its body.
+  pub fn defined_in(&self, name: NameId<'i>, file: NameId<'i>) -> Option<NodeId> {
+    self.defined_where(name, file, false)
+  }
+
+  fn defined_where(&self, name: NameId<'i>, file: NameId<'i>, exported_only: bool) -> Option<NodeId> {
+    let here = |s: &&Symbol<'i>| s.path == file && s.owner.is_none() && (s.exported || !exported_only);
+    // TypeScript lets a type and a value share a name (`interface F` and `function F`): the
+    // value is what a call or an import of a value means.
+    let typed = |s: &&Symbol<'i>| matches!(s.kind, SymbolKind::Interface | SymbolKind::TypeAlias);
+    let values = self.candidates(name).iter().filter(here).any(|s| !typed(&s));
+    let mut found = self.candidates(name).iter().filter(here).filter(|s| !(values && typed(s)));
+    let first = found.next()?;
+    let mut last = first;
+    for s in found {
+      if s.kind != first.kind {
+        return None;
+      }
+      last = s;
+    }
+    Some(last.id)
+  }
+
+  /// What the module at `file` gives under `name`: its own top-level definition, a name it
+  /// imports and passes on, or what one of its `export *` sources gives (one answer only).
+  pub fn exported_from(&self, name: NameId<'i>, file: NameId<'i>) -> Option<NodeId> {
+    self.exported_within(name, file, 0)
+  }
+
+  fn exported_within(&self, name: NameId<'i>, file: NameId<'i>, depth: u8) -> Option<NodeId> {
+    // Asked by name, a module's definition is meant; through `export *`, only what it exports:
+    // marked so, or named in its export list (a binding of the file to itself).
+    if let Some(found) = self.import_binding(file, name).or_else(|| self.defined_where(name, file, depth > 0)) {
+      return Some(found);
+    }
+    if depth >= 6 {
+      return None;
+    }
+    let mut answer = None;
+    for source in self.star_exports.get(&file).into_iter().flatten() {
+      if let Some(found) = self.exported_within(name, *source, depth + 1) {
+        if answer.is_some_and(|other| other != found) {
+          return None;
+        }
+        answer = Some(found);
+      }
+    }
+    answer
   }
 
   /// Learn include-root support from the corpus's own import stream: for every

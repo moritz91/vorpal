@@ -43,3 +43,35 @@ with their evidence), before and after:
   that a project's type has too, under a name the standard types don't (`signature.to_bytes()`).
 - **Search and context packs find the same code as before** (commit histories of Loom and vcs-lab,
   84 questions: every score within 0.03). What improves is what they say about it.
+
+## JavaScript and TypeScript modules (2026-12-18)
+
+Calls bind through the module statements that name their target, the way Python's `from x
+import y` already did (reason `import-bound`):
+
+- `import { f, g as h } from './m'`, the default import, and `import * as M` with `M.f()`;
+- what a module passes on: `export { f } from`, `export * from`, `export * as N from`, and its
+  own `export { f as g }` and `export default`. Chains of them are followed.
+- A relative specifier finds its file as written, with an extension, `.js` standing for the `.ts`
+  it compiles from, or a directory's `index`. Package names and path aliases bind nothing.
+- Through `export *` only what a module exports passes. A type and a value of one name
+  (`interface F`, `function F`) mean the value. A class's method never hides an import, since
+  JavaScript can't call it by its bare name.
+
+Calls of a function imported from another file of the project, in five repositories (Preact,
+Svelte, three.js, Vite, Zod; a text search finds the calls, so the counts are approximate):
+
+| | right target | another target | none |
+|---|---|---|---|
+| before | 63 % | 15 % | 22 % |
+| after | 98 % | under 0.1 % | 2 % |
+
+Before, every right one was found by a unique name; now they are proven by the import. Most of
+the remaining 2 % are the count's own mistakes (`new X()`, which isn't a call, and private
+`this.#f()`).
+
+Found on the way: `export const f = () => …` without a semicolon was no definition at all
+(the outline pattern required the `;`), in JavaScript, TypeScript and TSX.
+
+Durable ids of existing definitions are unchanged; Loom, vcs-lab and this repository have the
+same call edges as before.

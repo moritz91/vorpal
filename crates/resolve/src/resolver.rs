@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 2;
+pub const RESOLUTION_RULES_VERSION: u64 = 3;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -386,6 +386,21 @@ impl Resolver {
         };
       }
     }
+    // A name imported from a JavaScript or TypeScript module (`import { f } from './m'`, and
+    // `export { f } from './m'`): what that one file gives under the name, nothing else.
+    if reference.kind == RefKind::Import
+      && reference.qualifier.is_some_and(|q| is_module_spec(interner.text_of(q)))
+    {
+      let target = imported_module(interner, table, reference, path_buf).and_then(|file| table.exported_from(reference.name, file));
+      return Resolution {
+        target,
+        edge,
+        confidence: if target.is_some() { Confidence::CROSS_FILE } else { Confidence::NONE },
+        candidates: usize::from(target.is_some()),
+        reason: if target.is_some() { ResolveReason::Qualified } else { ResolveReason::None },
+        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      };
+    }
     let unfiltered = table.candidates(reference.name);
     // The candidate law's macro gate (see `SymbolKind::is_resolution_candidate`):
     // macros bind by INCLUSION, not name-globality — a macro candidate survives
@@ -458,8 +473,11 @@ impl Resolver {
     // y as z`: nothing anywhere defines `z`), yet `z()` is exactly the call the binding
     // proves. Confidence stays cross-file: the use inherits the import's certainty.
     if reference.form == RefForm::Bare {
-      if let Some(target) = table.import_binding(reference.from_path, reference.name) {
-        if !candidates.iter().any(|s| s.path == reference.from_path) {
+      if let Some(target) = table.import_binding(reference.from_path, reference.name).filter(|t| table.module_file(*t).is_none()) {
+        // A definition of the file shadows the import, if a bare name can mean it: a class's
+        // method can't, in the languages whose calls say so (`Family::call_forms`).
+        let methods_aside = from_family.call_forms().0;
+        if !candidates.iter().any(|s| s.path == reference.from_path && !(methods_aside && s.kind == SymbolKind::Method)) {
           let candidates = candidates.len();
           return Resolution {
             target: Some(target),
@@ -471,6 +489,24 @@ impl Resolver {
           };
         }
       }
+    }
+    // A call on a whole imported module (`import * as U from './u'`; `U.f()`): what that file
+    // gives under the name, or nothing; the module is known, so the name is never guessed.
+    if let Some(module) = reference
+      .qualifier
+      .filter(|_| reference.form != RefForm::Bare)
+      .and_then(|q| table.import_binding(reference.from_path, q))
+      .and_then(|node| table.module_file(node))
+    {
+      let target = table.exported_from(reference.name, module);
+      return Resolution {
+        target,
+        edge,
+        confidence: if target.is_some() { Confidence::CROSS_FILE } else { Confidence::NONE },
+        candidates: candidates.len(),
+        reason: if target.is_some() { ResolveReason::ImportBound } else { ResolveReason::None },
+        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      };
     }
     if candidates.is_empty() {
       return Resolution {
@@ -889,11 +925,57 @@ fn resolve_import_path<'i>(
       return Some((id, interner.intern(buf)));
     }
   }
+  if crate::Family::of_path(from_path) == crate::Family::of_path("a.js") && name.starts_with('.') {
+    return module_file(interner, table, parent_dir(from_path), name, buf);
+  }
   // Root-relative includes (`#include <linux/export.h>`, absolute-style module paths):
   // the exact and importer-relative probes cannot see them, so fall through to the
   // suffix map with nearest-prefix + corpus-support disambiguation (the `-I` set
   // inferred from the corpus itself — see `SymbolTable::file_by_suffix`).
   table.file_by_suffix(interner, name, reference.from_path)
+}
+
+/// The file a relative JavaScript or TypeScript module specifier names: as written, with an
+/// extension added, `.js` standing for the TypeScript file it compiles from, or a directory's
+/// `index`.
+fn module_file<'i>(interner: &'i Interner, table: &SymbolTable<'i>, dir: &str, spec: &str, buf: &mut String) -> Option<(NodeId, NameId<'i>)> {
+  const EXTENSIONS: [&str; 8] = ["js", "ts", "tsx", "jsx", "mjs", "cjs", "mts", "cts"];
+  join_normalize_into(dir, spec, buf);
+  let base = buf.clone();
+  let stem = ["js", "mjs", "cjs", "jsx"].iter().find_map(|e| base.strip_suffix(e).and_then(|s| s.strip_suffix('.'))).unwrap_or(&base);
+  let probes = std::iter::once(base.clone())
+    .chain(EXTENSIONS.iter().map(|e| format!("{base}.{e}")))
+    .chain(["ts", "tsx", "mts", "cts"].iter().map(|e| format!("{stem}.{e}")))
+    .chain(EXTENSIONS.iter().map(|e| format!("{base}/index.{e}")));
+  for probe in probes {
+    if let Some(id) = table.file(interner, &probe) {
+      return Some((id, interner.intern(&probe)));
+    }
+  }
+  None
+}
+
+/// The qualifier a JavaScript or TypeScript module statement's names carry: the file of a
+/// module's own exports (`export { f as g }`, `export default f`).
+pub const OWN_MODULE: &str = "#self";
+
+/// Whether `qualifier` names a module file this tree can prove: a relative specifier, or the
+/// referring file itself.
+fn is_module_spec(qualifier: &str) -> bool {
+  qualifier.starts_with('.') || qualifier == OWN_MODULE
+}
+
+/// The module file a JavaScript or TypeScript import's specifier (its qualifier) names, when
+/// it is relative (`'./util'`). Package names and aliases are outside what this tree proves.
+fn imported_module<'i>(interner: &'i Interner, table: &SymbolTable<'i>, reference: &Reference<'i>, buf: &mut String) -> Option<NameId<'i>> {
+  let spec = interner.text_of(reference.qualifier?);
+  if spec == OWN_MODULE {
+    return Some(reference.from_path);
+  }
+  if !spec.starts_with('.') {
+    return None;
+  }
+  module_file(interner, table, parent_dir(interner.text_of(reference.from_path)), spec, buf).map(|(_, path)| path)
 }
 
 /// Build the include-reachability oracle from the import references: every
@@ -1100,10 +1182,14 @@ pub fn seed_import_bindings<'i>(
         if resolution.confidence < Confidence::CROSS_FILE {
           continue;
         }
-        if !matches!(
-          resolution.reason,
-          ResolveReason::Qualified | ResolveReason::Local | ResolveReason::VisibleExport
-        ) {
+        // A whole module bound to a name (`import * as U`) proves that file, not a definition.
+        let module = resolution.reason == ResolveReason::ImportPath && reference.alias.is_some_and(|a| interner.text_of(a) != "*");
+        if !module
+          && !matches!(
+            resolution.reason,
+            ResolveReason::Qualified | ResolveReason::Local | ResolveReason::VisibleExport
+          )
+        {
           continue;
         }
         // An aliased import rebinds under its LOCAL name — that is what bare uses in the
@@ -1121,9 +1207,41 @@ pub fn seed_import_bindings<'i>(
       bindings.insert(key, target);
     }
   }
-  let count = bindings.len();
+  // JavaScript and TypeScript modules: the files a binding names whole, and `export * from`.
+  let mut buf = String::new();
+  let module_files: rustc_hash::FxHashMap<NodeId, NameId<'i>> = table.file_nodes().map(|(path, node)| (node, path)).collect();
+  let mut stars: rustc_hash::FxHashMap<NameId<'i>, Vec<NameId<'i>>> = rustc_hash::FxHashMap::default();
+  for reference in qualified_imports {
+    if reference.alias.is_some_and(|a| interner.text_of(a) == "*") {
+      if let Some((_, path)) = resolve_import_path(interner, table, reference, &mut buf) {
+        let sources = stars.entry(reference.from_path).or_default();
+        if !sources.contains(&path) {
+          sources.push(path);
+        }
+      }
+    }
+  }
   table.set_import_bindings(bindings);
-  count
+  table.set_modules(module_files, stars);
+  // Names a module passes on (`export { f } from`, `export *`) bind once the module's own do:
+  // a few rounds follow chains of them.
+  let named: Vec<(NameId<'i>, NameId<'i>, NameId<'i>, NameId<'i>)> = qualified_imports
+    .iter()
+    .filter(|r| r.qualifier.is_some_and(|q| is_module_spec(interner.text_of(q))))
+    .filter_map(|r| Some((r.from_path, r.alias.unwrap_or(r.name), imported_module(interner, table, r, &mut buf)?, r.name)))
+    .collect();
+  for _ in 0..8 {
+    let found: Vec<((NameId<'i>, NameId<'i>), NodeId)> = named
+      .iter()
+      .filter(|(from, bound, ..)| table.import_binding(*from, *bound).is_none())
+      .filter_map(|&(from, bound, file, name)| Some(((from, bound), table.exported_from(name, file)?)))
+      .collect();
+    if found.is_empty() {
+      break;
+    }
+    table.extend_import_bindings(found);
+  }
+  table.import_binding_count()
 }
 
 /// Below this many references the fan-out overhead outweighs the win and the batch resolves
