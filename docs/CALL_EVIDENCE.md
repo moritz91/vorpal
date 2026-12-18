@@ -119,3 +119,23 @@ before, none of 945 was linked; now 919 are, and the other 26 are the count's ow
 five gained 3,956 links and lost none; 246 calls moved from a wrong target (usually the `require`
 line's own constant) to the right one. A sample of 40 new links: all right. Durable ids, the ES
 module counts above, and the edges of vcs-lab and this repository are unchanged.
+
+## `new X()` (2026-12-18)
+
+`new X(…)` is a call of `X`, the class or constructor function it names, and binds like a call:
+to a definition of the file (`same-file`), through the file's `import` or `require`
+(`import-bound`), or as a member of a module (`new THREE.Mesh()`). A bare name binds no other
+way: a name the file neither defines nor imports is a local (`let Engine = load(); new
+Engine()`), a parameter or a global (`new Error()`, `new URL()`), and an exported definition of
+the name elsewhere is no evidence. (The reference's form, `Constructed`, says so.) Bound like any
+bare call, Svelte's `new Error(…)` reached an `Error` component of a test sample 338 times and
+ESLint's tests reached the typings' `ESLint` 582 times, through a local `let ESLint`.
+
+Ordinary bare calls in JavaScript modules still take a name's guess across files; whether they
+should not, as here, is measured on its own.
+
+Measured on the same nine projects, against the commit before: Loom +20 call links, Express +77,
+ESLint +834, Mocha +208, Preact +13, Svelte +286, Vite +144, zod +296, the game project +1,523;
+none lost and none changed target. Of the new ones, 10 are guesses through a member's or a
+receiver's name, as for calls; the rest are bound by the file or its imports. A sample of 24
+import-bound ones: all right.

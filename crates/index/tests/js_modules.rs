@@ -154,3 +154,21 @@ fn functions_built_into_the_exports_are_definitions_a_require_reaches() {
   // Nor are they found by their name alone, which stays with the definitions it had.
   assert!(!got.iter().any(|c| c.0 == "guess.js" && c.2.starts_with("lib/")), "{got:#?}");
 }
+
+#[test]
+fn new_binds_by_the_file_and_its_imports_and_never_by_the_name_alone() {
+  let got = calls("new", &[
+    ("shapes.js", "class Square {}\nmodule.exports = { Square };\n"),
+    ("widget.ts", "export class Widget {}\nexport class Error {}\nexport class Local {}\n"),
+    ("app.js", "const { Square } = require('./shapes');\nimport { Widget } from './widget';\nclass Own {}\nfunction make() { new Own(); new Square(); new Widget(); new Error('x'); }\nfunction local() { let Local = pick(); return new Local(); }\n"),
+  ]);
+  for want in [
+    ("app.js".to_string(), "Own".to_string(), "app.js".to_string(), "same-file".to_string()),
+    bound("app.js", "Square", "shapes.js"),
+    bound("app.js", "Widget", "widget.ts"),
+  ] {
+    assert!(got.contains(&want), "missing {want:?} in {got:#?}");
+  }
+  // `Error` is the global and `Local` a local: an exported namesake elsewhere is no evidence.
+  assert!(!got.iter().any(|c| c.0 == "app.js" && (c.1 == "Error" || c.1 == "Local")), "{got:#?}");
+}
