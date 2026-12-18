@@ -1,0 +1,29 @@
+name: macOS
+
+# The whole workspace on macOS (Apple silicon): the Linux job's tests, where FSEvents,
+# APFS and the Mach-O toolchain stand in for inotify, ext4 and ELF. Manual only: a run
+# takes long, and merges are gated by CI's Linux and Windows jobs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (macOS)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Native output projection controls
+        run: python3 -m unittest discover -s scripts/tests -p 'test_cpp_macro_*.py'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0  # keep in sync with rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
