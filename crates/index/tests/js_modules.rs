@@ -28,7 +28,9 @@ fn calls(tag: &str, files: &[(&str, &str)]) -> Vec<(String, String, String, Stri
       }
       let to = kg.node(NodeId::new(row.to.into())).unwrap();
       let from = kg.evidence_paths(&row).first().map(|p| rel(p)).unwrap_or_default();
-      found.push((from, to.name.to_string(), rel(to.path), vorpal_ingest::ResolveReason::from_tag(row.reason).label().to_string()));
+      // A method shows as such: `method walk` beside a function `walk`.
+      let name = if format!("{:?}", to.kind) == "Method" { format!("method {}", to.name) } else { to.name.to_string() };
+      found.push((from, name, rel(to.path), vorpal_ingest::ResolveReason::from_tag(row.reason).label().to_string()));
     }
   }
   let _ = fs::remove_dir_all(&base);
@@ -87,4 +89,41 @@ fn a_method_of_the_file_does_not_hide_an_import_and_a_value_wins_over_its_type()
   ]);
   assert!(got.contains(&bound("map.js", "get", "runtime.js")), "{got:#?}");
   assert!(got.contains(&bound("use.ts", "make", "core.ts")), "{got:#?}");
+}
+
+#[test]
+fn each_require_form_binds_its_calls_to_what_the_module_exports() {
+  let got = calls("require", &[
+    ("lib/util.js", "function helper() {}\nfunction inner() {}\nconst arrow = () => 1;\nmodule.exports = { helper, renamed: inner, arrow };\n"),
+    ("lib/props.js", "function one() {}\nfunction two() {}\nexports.one = one;\nmodule.exports.second = two;\n"),
+    ("lib/main.js", "function createApp() {}\nmodule.exports = createApp;\n"),
+    ("lib/class.js", "class Walker {\n  static walk() {}\n}\nmodule.exports = Walker;\n"),
+    ("lib/pass.js", "const { helper } = require('./util');\nexports.helper = helper;\n"),
+    ("other.js", "function helper() {}\nfunction one() {}\nfunction createApp() {}\n"),
+    ("app.js", "const util = require('./lib/util');\nconst { one, second: two2 } = require('./lib/props.js');\nconst app = require('./lib/main');\nconst picked = require('./lib/util').renamed;\nconst Walker = require('./lib/class');\nconst pass = require('./lib/pass');\nfunction run() { util.helper(); util.arrow(); one(); two2(); app(); picked(); Walker.walk(); pass.helper(); }\nmodule.exports = { run };\n"),
+  ]);
+  for want in [
+    bound("app.js", "helper", "lib/util.js"),
+    bound("app.js", "arrow", "lib/util.js"),
+    bound("app.js", "one", "lib/props.js"),
+    bound("app.js", "two", "lib/props.js"),
+    bound("app.js", "createApp", "lib/main.js"),
+    bound("app.js", "inner", "lib/util.js"),
+    bound("app.js", "method walk", "lib/class.js"),
+  ] {
+    assert!(got.contains(&want), "missing {want:?} in {got:#?}");
+  }
+  assert!(!got.iter().any(|c| c.0 == "app.js" && (c.2 == "other.js" || c.2 == "app.js")), "the module, not a namesake or the require line: {got:#?}");
+}
+
+#[test]
+fn a_package_stays_unbound_and_a_class_module_means_its_member() {
+  let got = calls("require-none", &[
+    ("lib/walker.js", "function walk() {}\nclass Walker {\n  static walk() { return walk(); }\n}\nmodule.exports = Walker;\n"),
+    ("other.js", "function join() {}\n"),
+    ("app.js", "const W = require('./lib/walker');\nconst { join } = require('path');\nfunction run() { W.walk(); join(); }\n"),
+  ]);
+  assert!(!got.iter().any(|c| c.0 == "app.js" && c.1 == "join"), "a package's name is no file of the project: {got:#?}");
+  assert!(got.contains(&bound("app.js", "method walk", "lib/walker.js")), "the class's member, not the helper: {got:#?}");
+  assert!(!got.iter().any(|c| c.0 == "app.js" && c.1 == "walk"), "{got:#?}");
 }

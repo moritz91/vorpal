@@ -75,3 +75,32 @@ Found on the way: `export const f = () => …` without a semicolon was no defini
 
 Durable ids of existing definitions are unchanged; Loom, vcs-lab and this repository have the
 same call edges as before.
+
+## CommonJS: `require` and `module.exports` (2026-12-18)
+
+Node's modules bind the same way (reason `import-bound`):
+
+- `const m = require('./m')` binds the module as a whole, like `import * as m`; `m.f()` is what
+  it exports as `f`, and `m()` is what it exports whole (`module.exports = createApp`).
+- `const { f, g: h } = require('./m')` and `const h = require('./m').g` bind single names.
+- What a module gives: `module.exports = { f, g: h }`, `module.exports = f`, `exports.g = h` and
+  `module.exports.g = h`, and names it passes on after requiring them.
+- A call on a module that is one class (`module.exports = Walker`; `W.walk()`) is that class's
+  member, if one alone has the name.
+- A package (`require('path')`) binds nothing, nor does a path built at run time.
+
+A call on a whole module looks, in order, at what the module exports, the members of the class
+it is, then any top-level function of the name: an object the module builds before exporting it
+(`const api = { f }; module.exports = api`) isn't read. A call of something the module doesn't
+export (which would fail when run) can therefore still be linked.
+
+Not bound: functions built in place (`exports.f = function () {}`, `module.exports = { f() {} }`)
+are no definitions in the index yet, so calls of them stay unlinked.
+
+Calls through `require` of a function the module exports by name, in five projects (Loom,
+Express, ESLint, Mocha and a game project; a text search finds them, so counts are approximate):
+before, none of 945 was linked; now 919 are, and the other 26 are the count's own mistakes
+(test titles such as `describe("isNodeFlag()")`, and files Vorpal ignores). Over all calls, the
+five gained 3,956 links and lost none; 246 calls moved from a wrong target (usually the `require`
+line's own constant) to the right one. A sample of 40 new links: all right. Durable ids, the ES
+module counts above, and the edges of vcs-lab and this repository are unchanged.
