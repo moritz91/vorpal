@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 6;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 7;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3267,10 +3267,10 @@ fn emit_commonjs_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<
   }
 }
 
-/// JavaScript's `require('./m')`: the module path, as before, and for a relative path what
-/// the code binds of it: the whole module (`const m = require('./m')`, alias `m`, like `import *
-/// as m`), names of it (`const { f, g: h } = require('./m')`) or one name (`const h =
-/// require('./m').g`), like `import { f, g as h }`.
+/// JavaScript's `require('./m')`: the module path, as before, and what the code binds of it: the
+/// whole module (`const m = require('./m')`, alias `m`, like `import * as m`; a relative path
+/// only), names of it (`const { f, g: h } = require('./m')`) or one name (`const h =
+/// require('./m').g`), like `import { f, g as h }`, of a package as of a file.
 fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
   let range = node.range();
   let Some(path) = first_argument(node).and_then(|arg| import_arg_name(&arg)) else { return };
@@ -3279,8 +3279,10 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
   let declared = |value: &SgNode<'t>| {
     value.parent().filter(|p| p.kind() == "variable_declarator" && p.field("value").is_some_and(|v| same(&v, value))).and_then(|p| p.field("name"))
   };
+  // Packages too, as `import { f } from 'pkg'` records them: the names a file takes from a
+  // package are its own, so a call of one is no other file's by the name alone.
   let mut alias = None;
-  if relative {
+  {
     let named = |name: Cow<'t, str>, alias: Option<Cow<'t, str>>, at: &SgNode<'t>| {
       let range = at.range();
       Pending::Ready(RawRef {
@@ -3298,7 +3300,8 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
       })
     };
     match declared(node) {
-      Some(name) if name.kind() == "identifier" => alias = Some(name.text()),
+      // A whole package binds no file (`const path = require('path')`).
+      Some(name) if name.kind() == "identifier" => alias = relative.then(|| name.text()),
       Some(pattern) if pattern.kind() == "object_pattern" => {
         for part in pattern.children() {
           match part.kind().as_ref() {
