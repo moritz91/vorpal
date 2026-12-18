@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 4;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 5;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3191,8 +3191,8 @@ fn emit_module_names<'t>(node: &SgNode<'t>, from: NodeId, source: Cow<'t, str>, 
 
 /// What a CommonJS module gives, as the module's own exports (qualifier `OWN_MODULE`, like
 /// `export { f as g }`): `module.exports = { f, g: h }`, `module.exports = f` (its `default`),
-/// and `exports.g = h` or `module.exports.g = h`. Only names: a value built in place (`exports.g =
-/// function () {}`) is no definition to bind to.
+/// and `exports.g = h` or `module.exports.g = h`. Functions built in place (`exports.g = function
+/// () {}`) are definitions of their own (the outline's `js-commonjs-export-*` rules).
 fn emit_commonjs_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
   let (Some(left), Some(right)) = (node.field("left"), node.field("right")) else { return };
   if left.kind() != "member_expression" {
@@ -3228,6 +3228,12 @@ fn emit_commonjs_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<
   }
   match right.kind().as_ref() {
     "identifier" => push(right.text(), Cow::Borrowed("default"), node),
+    // `module.exports = function main() {}` (or a class): the module is that named definition.
+    "function_expression" | "generator_function" | "class" => {
+      if let Some(name) = right.field("name") {
+        push(name.text(), Cow::Borrowed("default"), node);
+      }
+    }
     "object" => {
       for member in right.children() {
         match member.kind().as_ref() {

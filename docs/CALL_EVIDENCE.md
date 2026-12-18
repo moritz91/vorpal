@@ -94,8 +94,23 @@ it is, then any top-level function of the name: an object the module builds befo
 (`const api = { f }; module.exports = api`) isn't read. A call of something the module doesn't
 export (which would fail when run) can therefore still be linked.
 
-Not bound: functions built in place (`exports.f = function () {}`, `module.exports = { f() {} }`)
-are no definitions in the index yet, so calls of them stay unlinked.
+Functions built in place are definitions of their own (2026-12-18): `exports.f = function () {}`
+and `module.exports.f = () => {}`, the functions an exported object holds (`module.exports = {
+f() {}, g: function () {} }`, not deeper ones), and the named function a module is
+(`module.exports = function createApp() {}`), all at the top of a file. They aren't marked
+exported: a `require` binding reaches them, a guess by the name alone never does. Marked
+exported, they made `Object.create(null)` a call of some `create` in the project.
+
+Not bound: the methods of a class a module is (`module.exports = class TokenStore { … }`). As
+definitions, they made thousands of calls that reach a method's typings (`.d.ts`) ambiguous
+between the typings and the code (ESLint lost about 1,000 links), and letting the code win over
+the typings changed links everywhere else. A module given a class by name (`module.exports =
+TokenStore`) does give its members, as above.
+
+Measured on the same Node projects: ESLint gained 341 call links (10 lost, all wrong:
+`Object.create(null)` reaching a `create` of the typings), Mocha 108, Express 22; Loom, the game
+project and the ES module projects are unchanged, as are all durable ids (the new definitions
+add ids: 449, 51 and 28). A sample of 36 new or changed links: all right.
 
 Calls through `require` of a function the module exports by name, in five projects (Loom,
 Express, ESLint, Mocha and a game project; a text search finds them, so counts are approximate):
