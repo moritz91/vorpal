@@ -131,11 +131,32 @@ the name elsewhere is no evidence. (The reference's form, `Constructed`, says so
 bare call, Svelte's `new Error(…)` reached an `Error` component of a test sample 338 times and
 ESLint's tests reached the typings' `ESLint` 582 times, through a local `let ESLint`.
 
-Ordinary bare calls in JavaScript modules still take a name's guess across files; whether they
-should not, as here, is measured on its own.
+Ordinary bare calls in modules follow the same rule since (below).
 
 Measured on the same nine projects, against the commit before: Loom +20 call links, Express +77,
 ESLint +834, Mocha +208, Preact +13, Svelte +286, Vite +144, zod +296, the game project +1,523;
 none lost and none changed target. Of the new ones, 10 are guesses through a member's or a
 receiver's name, as for calls; the rest are bound by the file or its imports. A sample of 24
 import-bound ones: all right.
+
+## Bare names in a JavaScript module (2026-12-18)
+
+A JavaScript or TypeScript file that imports, requires or exports is a module: a bare name it
+calls is its own definition, an import's, a local, a parameter or a global, never another
+file's definition by the name alone. Such a call therefore binds across files only when an import
+of the file names it (`import { render } from 'preact'`: a package outside the tree, whose
+namesake inside it is the best guess there is), or to a function a declaration file (`.d.ts`)
+declares, which is how a global is declared (`declare function $state<T>(…)`). A script, with
+no import, require or export, shares the page's one scope and keeps the guess. Calls bound by the
+file or its imports, and calls on a member, are not affected.
+
+Measured on the same projects, against the commit before (Loom and the game project on frozen
+copies): ESLint lost 3,941 call links (3,940 were `it` and `describe` reaching fields of an
+interface in the typings), Mocha 878 (`done`, `beforeEach`: fields of the typings), Svelte 916,
+Vite 512, zod 306, Preact 211, the game project 1,100, Loom 81, Express none; none gained. 54
+guesses moved from code to a declaration (Preact 22, Svelte 32). Of a sample of 40 lost links,
+nearly all were wrong: parameters and locals (`fn`, `resolve`, `next`, `body`) reaching whatever
+another file defines, minified code reaching a class `a` of a page. Lost and right: Loom's tests
+calling functions of a page whose script they load at run time, and a generated bundle's calls
+of the modules it was built from. Not yet seen as imported: names destructured from a package's
+`require` (`const { render } = require('preact/compat')`), 7 calls in these projects.
