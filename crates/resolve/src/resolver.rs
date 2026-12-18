@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 4;
+pub const RESOLUTION_RULES_VERSION: u64 = 5;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -448,7 +448,7 @@ impl Resolver {
     // A framework's route names its handler, a method beside it, by the bare name.
     let no_bare_method =
       |s: &Symbol<'i>| no_bare_method && (from_family.call_forms().1 || s.path != reference.from_path);
-    let bare = reference.form == RefForm::Bare && reference.qualifier.is_none();
+    let bare = reference.form.is_bare() && reference.qualifier.is_none();
     let admitted = |s: &Symbol<'i>| {
       from_family.admits(s.family)
         && !(call && matches!(s.kind, SymbolKind::Module | SymbolKind::Package))
@@ -472,7 +472,7 @@ impl Resolver {
     // because an ALIASED import's local name has no candidates of its own (`from x import
     // y as z`: nothing anywhere defines `z`), yet `z()` is exactly the call the binding
     // proves. Confidence stays cross-file: the use inherits the import's certainty.
-    if reference.form == RefForm::Bare {
+    if reference.form.is_bare() {
       // A whole module called (`const f = require('./f'); f()`) is what it gives as `default`.
       let bound = table.import_binding(reference.from_path, reference.name).and_then(|t| match table.module_file(t) {
         Some(module) => table.exported_from(interner.intern("default"), module),
@@ -505,7 +505,7 @@ impl Resolver {
     // gives under the name, or nothing; the module is known, so the name is never guessed.
     if let Some(module) = reference
       .qualifier
-      .filter(|_| reference.form != RefForm::Bare)
+      .filter(|_| !reference.form.is_bare())
       .and_then(|q| table.import_binding(reference.from_path, q))
       .and_then(|node| table.module_file(node))
     {
@@ -576,7 +576,7 @@ impl Resolver {
         // The receiver text corroborated no owner — it was an opaque value name after all.
         // Fall through to plain Method semantics below: the hint may upgrade a resolution,
         // never veto one.
-      } else if reference.form != RefForm::Bare {
+      } else if !reference.form.is_bare() {
         // The grammar names an owner/namespace and nothing in the tree matches it: the target
         // is outside the corpus (e.g. `Vec::new`). Falling back to bare-name candidates would
         // fake an edge to a coincidentally-named definition.
@@ -788,6 +788,17 @@ fn finish<'i>(
   );
   if !local.is_empty() {
     return pick(local, edge, Confidence::LOCAL, candidates, guess_on_tie, via_qualifier);
+  }
+  // A constructed name the file neither defines nor imports is not another file's (`RefForm::Constructed`).
+  if reference.form == RefForm::Constructed {
+    return Resolution {
+      target: None,
+      edge,
+      confidence: Confidence::NONE,
+      candidates,
+      reason: ResolveReason::None,
+      alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+    };
   }
 
   // Resolve the reference's path text once per reference, not once per candidate.

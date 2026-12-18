@@ -52,6 +52,18 @@ pub enum RefForm {
   /// nothing, the reference falls back to [`RefForm::Method`] semantics — the hint can
   /// upgrade, never mask.
   MethodHinted,
+  /// A bare name a value is constructed from (JavaScript `new Widget()`): it resolves like
+  /// [`RefForm::Bare`], but only to what the file defines or its imports bind, never by its
+  /// name across files — there an unbound name is a local, a parameter or a global
+  /// (`new Error()`, `new URL()`), and an exported homonym is no evidence.
+  Constructed,
+}
+
+impl RefForm {
+  /// A bare name: [`RefForm::Bare`] or [`RefForm::Constructed`].
+  pub fn is_bare(self) -> bool {
+    matches!(self, RefForm::Bare | RefForm::Constructed)
+  }
 }
 
 /// One reference occurrence: node `from` (in file `from_path`) mentions `name` at `evidence`.

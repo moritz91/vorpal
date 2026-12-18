@@ -266,6 +266,7 @@ pub fn refform_tag(form: RefForm) -> u8 {
     RefForm::Static => 1,
     RefForm::Method => 2,
     RefForm::MethodHinted => 3,
+    RefForm::Constructed => 4,
   }
 }
 
@@ -274,6 +275,7 @@ pub(crate) fn tag_refform(tag: u8) -> RefForm {
     1 => RefForm::Static,
     2 => RefForm::Method,
     3 => RefForm::MethodHinted,
+    4 => RefForm::Constructed,
     _ => RefForm::Bare,
   }
 }

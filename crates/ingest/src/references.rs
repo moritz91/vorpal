@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 5;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 6;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -178,6 +178,9 @@ struct CallSpec {
   receiver_field: Option<&'static str>,
   /// Field on the *call node* holding a static scope (PHP `scoped_call_expression.scope`).
   scope_field: Option<&'static str>,
+  /// The call constructs a value from the callee (JavaScript `new X()`): a bare callee is
+  /// [`RefForm::Constructed`], bound only by the file or its imports.
+  constructs: bool,
 }
 
 /// The common case: form evidence (if any) lives inside the callee expression itself.
@@ -186,6 +189,7 @@ const CALL_DEFAULTS: CallSpec = CallSpec {
   callee: Sel::FirstNamedChild,
   receiver_field: None,
   scope_field: None,
+  constructs: false,
 };
 
 /// Where an import construct grammar-provides the module its target comes from. Captured as a
@@ -409,6 +413,7 @@ pub(crate) struct CallSpecData {
   pub(crate) callee: SelData,
   pub(crate) receiver_field: Option<String>,
   pub(crate) scope_field: Option<String>,
+  pub(crate) constructs: bool,
 }
 
 impl From<&CallSpec> for CallSpecData {
@@ -418,6 +423,7 @@ impl From<&CallSpec> for CallSpecData {
       callee: SelData::from(&spec.callee),
       receiver_field: spec.receiver_field.map(Into::into),
       scope_field: spec.scope_field.map(Into::into),
+      constructs: spec.constructs,
     }
   }
 }
@@ -802,11 +808,20 @@ const GO: RefSpec = RefSpec {
 
 /// JavaScript / TypeScript / Tsx share one grammar family for calls + ES imports + `require`.
 const JS_LIKE: RefSpec = RefSpec {
-  calls: &[CallSpec {
-    kind: "call_expression",
-    callee: Sel::Field("function"),
-    ..CALL_DEFAULTS
-  }],
+  // `new X()` calls X the way `X()` does: the class (or constructor function) it names.
+  calls: &[
+    CallSpec {
+      kind: "call_expression",
+      callee: Sel::Field("function"),
+      ..CALL_DEFAULTS
+    },
+    CallSpec {
+      kind: "new_expression",
+      callee: Sel::Field("constructor"),
+      constructs: true,
+      ..CALL_DEFAULTS
+    },
+  ],
   // Re-exports with a source (`export { f } from './m'`, `export * from './m'`) import too: a
   // module that passes names on is the file its importers name.
   imports: &[
@@ -2439,7 +2454,7 @@ fn classify_call<'t>(
       None => (RefForm::Method, None, None),
     };
   }
-  (RefForm::Bare, None, None)
+  (if cspec.constructs { RefForm::Constructed } else { RefForm::Bare }, None, None)
 }
 
 /// The receiver's spelling when — and only when — it is a bare simple name a file-local

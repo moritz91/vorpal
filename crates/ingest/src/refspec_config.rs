@@ -96,6 +96,10 @@ pub struct SerializableCallSpec {
   pub receiver_field: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub scope_field: Option<String>,
+  /// The call constructs a value from its callee (`new X()`): a bare callee binds only by
+  /// the file's own definitions or its imports.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub constructs: bool,
   /// Strict-kind escape hatch: this entry may name a kind the grammar lacks (shared specs).
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub optional: bool,
@@ -378,6 +382,7 @@ impl SerializableRefSpec {
           callee: SelData::from(&entry.callee),
           receiver_field: entry.receiver_field.clone(),
           scope_field: entry.scope_field.clone(),
+          constructs: entry.constructs,
         });
       }
     }
@@ -455,6 +460,7 @@ impl SerializableRefSpec {
           callee: SelData::from(&entry.callee),
           receiver_field: entry.receiver_field.clone(),
           scope_field: entry.scope_field.clone(),
+          constructs: entry.constructs,
         })
         .collect(),
       imports: self
@@ -510,6 +516,7 @@ impl SerializableRefSpec {
           callee: SerializableSel::from(&c.callee),
           receiver_field: c.receiver_field.clone(),
           scope_field: c.scope_field.clone(),
+          constructs: c.constructs,
           optional: false,
         })
         .collect(),
