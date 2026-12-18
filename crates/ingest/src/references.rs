@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 2;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 3;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -804,12 +804,22 @@ const JS_LIKE: RefSpec = RefSpec {
     callee: Sel::Field("function"),
     ..CALL_DEFAULTS
   }],
-  imports: &[ImportSpec {
-    kind: "import_statement",
-    target: Sel::Field("source"),
-    string_target: true,
-    qualifier: QualSource::None,
-  }],
+  // Re-exports with a source (`export { f } from './m'`, `export * from './m'`) import too: a
+  // module that passes names on is the file its importers name.
+  imports: &[
+    ImportSpec {
+      kind: "import_statement",
+      target: Sel::Field("source"),
+      string_target: true,
+      qualifier: QualSource::None,
+    },
+    ImportSpec {
+      kind: "export_statement",
+      target: Sel::Field("source"),
+      string_target: true,
+      qualifier: QualSource::None,
+    },
+  ],
   text_rules: &[("require", TextAction::ImportFirstArg)],
   types: TYPE_ID,
   // `class_heritage` covers both TS (`extends`/`implements` clauses within) and JS (bare
@@ -3027,6 +3037,10 @@ fn emit_imports<'t>(
   let Some(from) = outermost(def_spans, range.start) else {
     return;
   };
+  if ispec.string_target && node.kind() == "export_statement" && node.field("source").is_none() {
+    emit_local_exports(node, from, pending);
+    return;
+  }
   for target in select_all(node, &ispec.target) {
     let name = if ispec.string_target {
       literal_import_name(&target)
@@ -3038,6 +3052,11 @@ fn emit_imports<'t>(
         Some(q) => (RefForm::Static, Some(q)),
         None => (RefForm::Bare, None),
       };
+      let es_module = ispec.string_target && node.field("source").is_some();
+      let alias = if es_module { module_alias(node) } else { import_alias(&target) };
+      if es_module {
+        emit_module_names(node, from, name.clone(), pending);
+      }
       pending.push(Pending::Ready(RawRef {
         from,
         name,
@@ -3046,12 +3065,108 @@ fn emit_imports<'t>(
         end: range.end as u32,
         qualifier,
         form,
-        alias: import_alias(&target),
+        alias,
         receiver: None,
         args: Vec::new(),
         call_shape: 0,
       }));
     }
+  }
+}
+
+/// What a JavaScript or TypeScript module statement binds its source to as a whole: the
+/// namespace of `import * as U` and `export * as U`, or `*` for `export * from`, which passes
+/// everything on. The resolver binds the name to the file (`seed_import_bindings`).
+fn module_alias<'t>(node: &SgNode<'t>) -> Option<Cow<'t, str>> {
+  let whole = |holder: &SgNode<'t>| holder.children().find(|c| c.kind() == "identifier").map(|id| id.text());
+  for child in node.children() {
+    match child.kind().as_ref() {
+      "import_clause" => return child.children().find(|c| c.kind() == "namespace_import").and_then(|n| whole(&n)),
+      "namespace_export" => return whole(&child),
+      "*" if node.kind() == "export_statement" => return Some(Cow::Borrowed("*")),
+      _ => {}
+    }
+  }
+  None
+}
+
+/// What a JavaScript or TypeScript module exports by list or default: `export { f, g as h }` and
+/// `export default f`. They are references of the file to itself
+/// ([`vorpal_resolve::OWN_MODULE`]), so its importers' names bind through them like through any re-export.
+fn emit_local_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
+  let range = node.range();
+  let mut push = |name: Cow<'t, str>, alias: Cow<'t, str>| {
+    pending.push(Pending::Ready(RawRef {
+      from,
+      name,
+      kind: RefKind::Import,
+      start: range.start as u32,
+      end: range.end as u32,
+      qualifier: Some(Cow::Borrowed(vorpal_resolve::OWN_MODULE)),
+      form: RefForm::Static,
+      alias: Some(alias),
+      receiver: None,
+      args: Vec::new(),
+      call_shape: 0,
+    }));
+  };
+  if node.children().any(|c| c.kind() == "default") {
+    let named = node.field("declaration").and_then(|d| d.field("name")).or_else(|| node.field("value").filter(|v| v.kind() == "identifier"));
+    if let Some(name) = named {
+      push(name.text(), Cow::Borrowed("default"));
+    }
+    return;
+  }
+  for list in node.children().filter(|c| c.kind() == "export_clause") {
+    for specifier in list.children().filter(|c| c.kind() == "export_specifier") {
+      if let Some(name) = specifier.field("name") {
+        let alias = specifier.field("alias").map_or_else(|| name.text(), |a| a.text());
+        push(name.text(), alias);
+      }
+    }
+  }
+}
+
+/// One import reference per name a JavaScript or TypeScript module statement takes from its
+/// source: `import { f, g as h }` and `export { f, g as h } from`. The name as the source gives
+/// it, the local one as the alias, the source specifier as the qualifier; the resolver binds the
+/// local name to the source file's definition.
+fn emit_module_names<'t>(node: &SgNode<'t>, from: NodeId, source: Cow<'t, str>, pending: &mut Vec<Pending<'t>>) {
+  // The default import (`import f from './m'`) is the source's name `default`.
+  if let Some(local) = node.children().find(|c| c.kind() == "import_clause").and_then(|c| c.children().find(|i| i.kind() == "identifier")) {
+    let range = local.range();
+    pending.push(Pending::Ready(RawRef {
+      from,
+      name: Cow::Borrowed("default"),
+      kind: RefKind::Import,
+      start: range.start as u32,
+      end: range.end as u32,
+      qualifier: Some(source.clone()),
+      form: RefForm::Static,
+      alias: Some(local.text()),
+      receiver: None,
+      args: Vec::new(),
+      call_shape: 0,
+    }));
+  }
+  let (list, item) = if node.kind() == "import_statement" { ("named_imports", "import_specifier") } else { ("export_clause", "export_specifier") };
+  let lists = first_descendants_of_kinds(node, &[list]);
+  for specifier in lists.iter().flat_map(|l| l.children()).filter(|c| c.kind() == item) {
+    let Some(name) = specifier.field("name").filter(|n| n.kind() == "identifier") else { continue };
+    let range = specifier.range();
+    pending.push(Pending::Ready(RawRef {
+      from,
+      name: name.text(),
+      kind: RefKind::Import,
+      start: range.start as u32,
+      end: range.end as u32,
+      qualifier: Some(source.clone()),
+      form: RefForm::Static,
+      alias: specifier.field("alias").map(|a| a.text()),
+      receiver: None,
+      args: Vec::new(),
+      call_shape: 0,
+    }));
   }
 }
 
@@ -3608,35 +3723,13 @@ mod tests {
       let mut is_import_node = false;
       for ispec in spec.imports.iter().filter(|i| i.kind == kind) {
         is_import_node = true;
-        let range = node.range();
-        if let Some(from) = outermost(def_spans, range.start) {
-          for target in select_all(&node, &ispec.target) {
-            let name = if ispec.string_target {
-              literal_import_name(&target)
-            } else {
-              callee_name(&target)
-            };
-            if let Some(name) = name {
-              let (form, qualifier) = match import_qualifier(&node, &target, &ispec.qualifier) {
-                Some(q) => (RefForm::Static, Some(q)),
-                None => (RefForm::Bare, None),
-              };
-              out.push(RawRef {
-                from,
-                name,
-                kind: RefKind::Import,
-                start: range.start as u32,
-                end: range.end as u32,
-                qualifier,
-                form,
-                receiver: None,
-                args: Vec::new(),
-                alias: import_alias(&target),
-                call_shape: 0,
-              });
-            }
-          }
-        }
+        // Import emission is one function for both walks; what is compared is the walk.
+        let mut pending = Vec::new();
+        emit_imports(&node, ispec, def_spans, &mut pending);
+        out.extend(pending.into_iter().filter_map(|p| match p {
+          Pending::Ready(raw) => Some(raw),
+          _ => None,
+        }));
       }
       if is_import_node {
         continue;

@@ -323,7 +323,9 @@ fn typescript_resolution_meets_published_labels() {
     expected: &[
       // The path-form import binds the importing file to the imported file node.
       ("t_use.ts", "t_def.ts", "imports", "constrained", "import-path"),
-      ("tCaller", "tTarget", "calls", "constrained", "visible-export"),
+      // The import names the file, so the call binds through it (docs/CALL_EVIDENCE.md).
+      ("tCaller", "tTarget", "calls", "constrained", "import-bound"),
+      ("t_use.ts", "tTarget", "imports", "constrained", "qualifier-match"),
       ("tLocalA", "tLocalB", "calls", "exact", "same-file"),
     ],
     absent: &[("tExt", "neverDefinedFn")],
@@ -534,6 +536,7 @@ fn typed_receivers_typescript_and_same_type_tie() {
     expected: &[
       ("s_new", "render", "calls", "constrained", "receiver-constructed"),
       ("tsuse.ts", "tsw.ts", "imports", "constrained", "import-path"),
+      ("tsuse.ts", "Widget", "imports", "constrained", "qualifier-match"),
     ],
     absent: &[],
   });
