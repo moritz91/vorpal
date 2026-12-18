@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 3;
+pub const RESOLUTION_RULES_VERSION: u64 = 4;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -473,11 +473,22 @@ impl Resolver {
     // y as z`: nothing anywhere defines `z`), yet `z()` is exactly the call the binding
     // proves. Confidence stays cross-file: the use inherits the import's certainty.
     if reference.form == RefForm::Bare {
-      if let Some(target) = table.import_binding(reference.from_path, reference.name).filter(|t| table.module_file(*t).is_none()) {
+      // A whole module called (`const f = require('./f'); f()`) is what it gives as `default`.
+      let bound = table.import_binding(reference.from_path, reference.name).and_then(|t| match table.module_file(t) {
+        Some(module) => table.exported_from(interner.intern("default"), module),
+        None => Some(t),
+      });
+      if let Some(target) = bound {
         // A definition of the file shadows the import, if a bare name can mean it: a class's
-        // method can't, in the languages whose calls say so (`Family::call_forms`).
+        // method can't, in the languages whose calls say so (`Family::call_forms`). In
+        // JavaScript a constant or variable of the file named like the import is the import
+        // (`const m = require('./m')`): two of one name don't parse.
         let methods_aside = from_family.call_forms().0;
-        if !candidates.iter().any(|s| s.path == reference.from_path && !(methods_aside && s.kind == SymbolKind::Method)) {
+        let declares = from_family.is_javascript();
+        let hides = |s: &Symbol<'i>| {
+          !(methods_aside && s.kind == SymbolKind::Method) && !(declares && matches!(s.kind, SymbolKind::Constant | SymbolKind::Variable))
+        };
+        if !candidates.iter().any(|s| s.path == reference.from_path && hides(s)) {
           let candidates = candidates.len();
           return Resolution {
             target: Some(target),
@@ -498,15 +509,33 @@ impl Resolver {
       .and_then(|q| table.import_binding(reference.from_path, q))
       .and_then(|node| table.module_file(node))
     {
-      let target = table.exported_from(reference.name, module);
-      return Resolution {
-        target,
-        edge,
-        confidence: if target.is_some() { Confidence::CROSS_FILE } else { Confidence::NONE },
-        candidates: candidates.len(),
-        reason: if target.is_some() { ResolveReason::ImportBound } else { ResolveReason::None },
-        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      // In order: what the module exports; the members of the one class or object a CommonJS
+      // module is (`module.exports = Traverser`), if one alone has the name; then any top-level
+      // definition of it, as an object the module builds (`module.exports = api`) isn't read.
+      let whole = table.exported_from(interner.intern("default"), module);
+      let member = || {
+        let whole = whole?;
+        let mut members = candidates.iter().filter(|s| {
+          s.path == module && s.owner.is_some_and(|o| table.exported_from(o, module) == Some(whole))
+        });
+        let first = members.next()?;
+        members.next().is_none().then_some(first.id)
       };
+      let target = table
+        .exported_only(reference.name, module)
+        .or_else(member)
+        .or_else(|| table.exported_from(reference.name, module));
+      // Not found in a module that is one value: no worse than the name alone (below).
+      if target.is_some() || whole.is_none() {
+        return Resolution {
+          target,
+          edge,
+          confidence: if target.is_some() { Confidence::CROSS_FILE } else { Confidence::NONE },
+          candidates: candidates.len(),
+          reason: if target.is_some() { ResolveReason::ImportBound } else { ResolveReason::None },
+          alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+        };
+      }
     }
     if candidates.is_empty() {
       return Resolution {

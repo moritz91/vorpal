@@ -279,6 +279,12 @@ impl<'i> SymbolTable<'i> {
     self.exported_within(name, file, 0)
   }
 
+  /// Only what the module at `file` marks as exported or lists: [`Self::exported_from`]
+  /// without the fallback to any top-level definition of the name.
+  pub fn exported_only(&self, name: NameId<'i>, file: NameId<'i>) -> Option<NodeId> {
+    self.exported_within(name, file, 1)
+  }
+
   fn exported_within(&self, name: NameId<'i>, file: NameId<'i>, depth: u8) -> Option<NodeId> {
     // Asked by name, a module's definition is meant; through `export *`, only what it exports:
     // marked so, or named in its export list (a binding of the file to itself).

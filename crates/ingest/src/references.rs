@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 3;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 4;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -223,6 +223,9 @@ pub(crate) enum TextAction {
   SkipDefinition,
   /// The call imports its first argument (`require 'x'`, `source ./x`, `alias Foo.Bar`).
   ImportFirstArg,
+  /// JavaScript's `require('./m')`: imports its first argument like [`Self::ImportFirstArg`],
+  /// and binds names to the module the way `import` does (see `emit_require`).
+  Require,
 }
 
 /// Where a route construct's handler name lives.
@@ -819,8 +822,15 @@ const JS_LIKE: RefSpec = RefSpec {
       string_target: true,
       qualifier: QualSource::None,
     },
+    // CommonJS: `module.exports = { f }` and `exports.f = g` say what the module gives.
+    ImportSpec {
+      kind: "assignment_expression",
+      target: Sel::Field("left"),
+      string_target: false,
+      qualifier: QualSource::None,
+    },
   ],
-  text_rules: &[("require", TextAction::ImportFirstArg)],
+  text_rules: &[("require", TextAction::Require)],
   types: TYPE_ID,
   // `class_heritage` covers both TS (`extends`/`implements` clauses within) and JS (bare
   // `extends B`) in one row.
@@ -2155,6 +2165,11 @@ pub(crate) fn walk_reference_tree<'t>(
                 }
               }
             }
+            Some((_, TextAction::Require)) => {
+              if let Some(from) = outermost(def_spans, range.start) {
+                emit_require(&node, from, pending);
+              }
+            }
             Some((_, TextAction::ImportFirstArg)) => {
               if let (Some(arg), Some(from)) =
                 (first_argument(&node), outermost(def_spans, range.start))
@@ -3037,6 +3052,10 @@ fn emit_imports<'t>(
   let Some(from) = outermost(def_spans, range.start) else {
     return;
   };
+  if node.kind() == "assignment_expression" {
+    emit_commonjs_exports(node, from, pending);
+    return;
+  }
   if ispec.string_target && node.kind() == "export_statement" && node.field("source").is_none() {
     emit_local_exports(node, from, pending);
     return;
@@ -3168,6 +3187,136 @@ fn emit_module_names<'t>(node: &SgNode<'t>, from: NodeId, source: Cow<'t, str>, 
       call_shape: 0,
     }));
   }
+}
+
+/// What a CommonJS module gives, as the module's own exports (qualifier `OWN_MODULE`, like
+/// `export { f as g }`): `module.exports = { f, g: h }`, `module.exports = f` (its `default`),
+/// and `exports.g = h` or `module.exports.g = h`. Only names: a value built in place (`exports.g =
+/// function () {}`) is no definition to bind to.
+fn emit_commonjs_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
+  let (Some(left), Some(right)) = (node.field("left"), node.field("right")) else { return };
+  if left.kind() != "member_expression" {
+    return;
+  }
+  let (Some(object), Some(property)) = (left.field("object"), left.field("property")) else { return };
+  let whole = object.text() == "module" && property.text() == "exports";
+  let one = !whole && matches!(object.text().as_ref(), "exports" | "module.exports");
+  if !whole && !one {
+    return;
+  }
+  let mut push = |name: Cow<'t, str>, alias: Cow<'t, str>, at: &SgNode<'t>| {
+    let range = at.range();
+    pending.push(Pending::Ready(RawRef {
+      from,
+      name,
+      kind: RefKind::Import,
+      start: range.start as u32,
+      end: range.end as u32,
+      qualifier: Some(Cow::Borrowed(vorpal_resolve::OWN_MODULE)),
+      form: RefForm::Static,
+      alias: Some(alias),
+      receiver: None,
+      args: Vec::new(),
+      call_shape: 0,
+    }));
+  };
+  if one {
+    if right.kind() == "identifier" {
+      push(right.text(), property.text(), node);
+    }
+    return;
+  }
+  match right.kind().as_ref() {
+    "identifier" => push(right.text(), Cow::Borrowed("default"), node),
+    "object" => {
+      for member in right.children() {
+        match member.kind().as_ref() {
+          "shorthand_property_identifier" => push(member.text(), member.text(), &member),
+          "pair" => {
+            let (Some(key), Some(value)) = (member.field("key"), member.field("value")) else { continue };
+            if key.kind() == "property_identifier" && value.kind() == "identifier" {
+              push(value.text(), key.text(), &member);
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+/// JavaScript's `require('./m')`: the module path, as before, and for a relative path what
+/// the code binds of it: the whole module (`const m = require('./m')`, alias `m`, like `import *
+/// as m`), names of it (`const { f, g: h } = require('./m')`) or one name (`const h =
+/// require('./m').g`), like `import { f, g as h }`.
+fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
+  let range = node.range();
+  let Some(path) = first_argument(node).and_then(|arg| import_arg_name(&arg)) else { return };
+  let relative = path.starts_with('.');
+  let same = |a: &SgNode<'t>, b: &SgNode<'t>| a.range() == b.range();
+  let declared = |value: &SgNode<'t>| {
+    value.parent().filter(|p| p.kind() == "variable_declarator" && p.field("value").is_some_and(|v| same(&v, value))).and_then(|p| p.field("name"))
+  };
+  let mut alias = None;
+  if relative {
+    let named = |name: Cow<'t, str>, alias: Option<Cow<'t, str>>, at: &SgNode<'t>| {
+      let range = at.range();
+      Pending::Ready(RawRef {
+        from,
+        name,
+        kind: RefKind::Import,
+        start: range.start as u32,
+        end: range.end as u32,
+        qualifier: Some(path.clone()),
+        form: RefForm::Static,
+        alias,
+        receiver: None,
+        args: Vec::new(),
+        call_shape: 0,
+      })
+    };
+    match declared(node) {
+      Some(name) if name.kind() == "identifier" => alias = Some(name.text()),
+      Some(pattern) if pattern.kind() == "object_pattern" => {
+        for part in pattern.children() {
+          match part.kind().as_ref() {
+            "shorthand_property_identifier_pattern" => pending.push(named(part.text(), None, &part)),
+            "pair_pattern" => {
+              let (Some(key), Some(value)) = (part.field("key"), part.field("value")) else { continue };
+              if key.kind() == "property_identifier" && value.kind() == "identifier" {
+                pending.push(named(key.text(), Some(value.text()), &part));
+              }
+            }
+            _ => {}
+          }
+        }
+      }
+      _ => {
+        let member = node.parent().filter(|p| p.kind() == "member_expression" && p.field("object").is_some_and(|o| same(&o, node)));
+        if let Some(member) = member {
+          if let (Some(property), Some(local)) = (member.field("property"), declared(&member)) {
+            if property.kind() == "property_identifier" && local.kind() == "identifier" {
+              pending.push(named(property.text(), Some(local.text()), &member));
+            }
+          }
+        }
+      }
+    }
+  }
+  pending.push(Pending::Ready(RawRef {
+    from,
+    name: path,
+    kind: RefKind::Import,
+    start: range.start as u32,
+    end: range.end as u32,
+    qualifier: None,
+    form: RefForm::Bare,
+    alias,
+    receiver: None,
+    args: Vec::new(),
+    call_shape: 0,
+  }));
 }
 
 /// The local rebinding an aliased import introduces for `target`: `aliased_import`
@@ -3863,6 +4012,16 @@ mod tests {
                 suppressed.insert(head.node_id());
               }
             }
+          }
+        }
+        Some((_, TextAction::Require)) => {
+          if let Some(from) = outermost(def_spans, range.start) {
+            let mut pending = Vec::new();
+            emit_require(&node, from, &mut pending);
+            out.extend(pending.into_iter().filter_map(|p| match p {
+              Pending::Ready(raw) => Some(raw),
+              _ => None,
+            }));
           }
         }
         Some((_, TextAction::ImportFirstArg)) => {

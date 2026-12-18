@@ -104,6 +104,11 @@ impl Family {
     self == Family::PYTHON
   }
 
+  /// JavaScript and TypeScript, where one scope can't declare a name twice.
+  pub(crate) fn is_javascript(self) -> bool {
+    self == Family::JS
+  }
+
   /// Whether `receiver` is one of this language's own modules (`os.pwrite(fd, …)`).
   pub(crate) fn is_standard_module(self, receiver: &str) -> bool {
     self == Family::PYTHON && crate::standard_methods::PYTHON_MODULES.binary_search(&receiver).is_ok()

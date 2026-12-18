@@ -138,6 +138,8 @@ pub struct SerializableTextRule {
 pub enum SerializableTextAction {
   SkipDefinition,
   ImportFirstArg,
+  /// JavaScript's `require`: imports its first argument and binds what the code names of it.
+  Require,
 }
 
 impl From<SerializableTextAction> for TextAction {
@@ -145,6 +147,7 @@ impl From<SerializableTextAction> for TextAction {
     match action {
       SerializableTextAction::SkipDefinition => TextAction::SkipDefinition,
       SerializableTextAction::ImportFirstArg => TextAction::ImportFirstArg,
+      SerializableTextAction::Require => TextAction::Require,
     }
   }
 }
@@ -154,6 +157,7 @@ impl From<TextAction> for SerializableTextAction {
     match action {
       TextAction::SkipDefinition => SerializableTextAction::SkipDefinition,
       TextAction::ImportFirstArg => SerializableTextAction::ImportFirstArg,
+      TextAction::Require => SerializableTextAction::Require,
     }
   }
 }
