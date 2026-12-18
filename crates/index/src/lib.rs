@@ -2060,7 +2060,30 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
   }
 }
 
+/// Process-wide: this process reads indexes and never writes one (`vorpal mcp --read-only`).
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make this process a reader: from now on every path that would write an index — a commit,
+/// a vector or text tier, healed postings, communities, calibration — refuses instead. An
+/// index another process owns is then served exactly as that process wrote it.
+pub fn set_read_only() {
+  READ_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`set_read_only`] was called.
+pub fn is_read_only() -> bool {
+  READ_ONLY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn refuse_if_read_only(what: &str) -> io::Result<()> {
+  if is_read_only() {
+    return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("read-only: this process does not write indexes ({what})")));
+  }
+  Ok(())
+}
+
 pub(crate) fn commit_generation(root: &Path, prior: &Path, staging: PathBuf) -> io::Result<String> {
+  refuse_if_read_only("commit")?;
   // Sweep staging scratch that is not part of the named artifact set (spill files, tmp names)
   // so the generation holds exactly its artifacts.
   for entry in fs::read_dir(&staging)?.flatten() {
@@ -3110,6 +3133,7 @@ fn ensure_ann(
   text_index: bool,
   cancel: Option<&WarmCancel>,
 ) -> Result<WarmOutcome, Box<dyn Error>> {
+  refuse_if_read_only("vector tier")?;
   let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
   // One build at a time **per index directory**: an eager background warm and a foreground
   // search on the same index must not both build (duplicate work, racing writes), but a
@@ -3400,6 +3424,7 @@ fn community_cap() -> Result<u32, Box<dyn Error>> {
 }
 
 fn ensure_communities(kg: &Kg, index_dir: &Path, current: u64) -> Result<(), Box<dyn Error>> {
+  refuse_if_read_only("communities")?;
   let cap = community_cap()?;
   if vorpal_kg::communities::is_fresh(index_dir, current, cap) {
     return Ok(());
@@ -4248,6 +4273,7 @@ fn write_ann_calibration(
   stamp: u64,
   crossover: usize,
 ) -> Result<(), Box<dyn Error>> {
+  refuse_if_read_only("calibration")?;
   let mut bytes = Vec::with_capacity(32);
   bytes.extend_from_slice(ANN_CALIB_MAGIC);
   bytes.extend_from_slice(&ANN_CALIB_VERSION.to_le_bytes());
@@ -4900,6 +4926,9 @@ pub fn prewarm_scope_table(index_dir: &Path) -> Result<usize, Box<dyn Error>> {
 /// (150 ms on the kernel against 0.8 ms with the tier). Serialized with the warm on the
 /// same index. Returns whether a build ran.
 pub fn heal_postings(index_dir: &Path) -> Result<bool, Box<dyn Error>> {
+  if is_read_only() {
+    return Ok(false);
+  }
   let searcher = cached_searcher(index_dir)?;
   if searcher.postings.get().is_some() {
     return Ok(false);
