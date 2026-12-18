@@ -44,6 +44,10 @@ fn main() -> ExitCode {
       return ExitCode::FAILURE;
     }
   };
+  // `scout` and `analysis` read an index and never write it (see `vorpal mcp --read-only`).
+  if matches!(profile, vorpal_mcp::Profile::Scout | vorpal_mcp::Profile::Analysis) {
+    vorpal_index::set_read_only();
+  }
   match vorpal_mcp::serve_stdio_profiled(PathBuf::from(dir), profile) {
     Ok(()) => ExitCode::SUCCESS,
     Err(err) => {

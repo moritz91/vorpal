@@ -82,7 +82,9 @@ pub fn run_if_sentinel() {
 /// already spawned this process. Best-effort by design — every failure mode just means the
 /// next search also serves via the (correct) fallback.
 pub fn maybe_spawn(index_dir: &Path) {
-  if !REGISTERED.load(Ordering::Acquire) {
+  // A reader (`crate::set_read_only`) builds nothing, nor has a child build for it: the
+  // child is a process of its own, which the switch would not reach.
+  if !REGISTERED.load(Ordering::Acquire) || crate::is_read_only() {
     return;
   }
   if std::env::var_os("VORPAL_NO_AUTOWARM").is_some_and(|v| v == "1") {

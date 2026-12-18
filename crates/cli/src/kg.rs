@@ -392,9 +392,15 @@ pub struct McpArg {
   #[clap(long)]
   index: Option<PathBuf>,
   /// Tool profile: `scout` (read-only navigation), `analysis` (+ traversal/evidence/health),
-  /// `local` (everything but `reachable`/`impact`), `full` (everything).
+  /// `local` (everything but `reachable`/`impact`), `full` (everything). `scout` and
+  /// `analysis` serve read-only (see --read-only).
   #[clap(long, default_value = "full")]
   profile: String,
+  /// Read the index and never write it: no watching, rebuilding, warming or healing, and the
+  /// `index` tool refuses. Queries follow the generation `CURRENT` names, as its owner wrote
+  /// it — for serving an index another process builds. Implied by `scout` and `analysis`.
+  #[clap(long)]
+  read_only: bool,
   /// Disable the proactive background rebuild (D1): the index then refreshes lazily on the
   /// first query after a change instead of as soon as the tree goes quiet.
   #[clap(long)]
@@ -1581,6 +1587,9 @@ pub fn run_mcp(arg: McpArg, project: Result<ProjectConfig>) -> Result<ExitCode> 
   }
   let profile = vorpal_mcp::Profile::parse(&arg.profile)
     .ok_or_else(|| anyhow!("--profile must be full, analysis, or scout"))?;
+  if arg.read_only || matches!(profile, vorpal_mcp::Profile::Scout | vorpal_mcp::Profile::Analysis) {
+    vorpal_index::set_read_only();
+  }
   if arg.projects {
     // Per-project custom languages (D4 v2): union-register every enrolled project's
     // dynamic grammars in THIS process, at launch — the serving loop still can never

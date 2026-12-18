@@ -202,6 +202,24 @@ offers:
 { "mcpServers": { "vorpal": { "command": "vorpal", "args": ["mcp", "--profile", "analysis"] } } }
 ```
 
+### Read-only serving
+
+`scout` and `analysis` serve **read-only**, and `--read-only` makes any profile do so. A
+read-only server reads the index and never writes a byte of it: it watches no source tree,
+rebuilds, warms and heals nothing (nor starts a child process that would), and the `index`
+tool refuses. Each query serves the generation `CURRENT` names, so when the index's owner
+commits a newer one, the next query follows. The semantic tier is used as its owner built
+it, whatever this process's own settings; where it is missing or stale, search falls back to
+the lexical channels rather than building one.
+
+This is the mode for serving an index another process owns — a daemon that indexes, with
+one server per agent reading it. A server that should keep its own index fresh runs `local`
+or `full` without `--read-only`.
+
+Before 2026-12-18 the profiles only chose tools: a `scout` or `analysis` server still warmed,
+healed and rebuilt the index it served, and under settings other than its owner's (another
+`VORPAL_HOME`) its first search rebuilt the owner's semantic tier in place.
+
 ## Scope, rings, and radius
 
 The graph answers with complete sets. Handed a complete list of a symbol's importers, an

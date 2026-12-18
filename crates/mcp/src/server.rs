@@ -89,6 +89,9 @@ impl Profile {
 pub struct Server {
   index_dir: PathBuf,
   profile: Profile,
+  /// A reader of an index another process owns (`vorpal_index::set_read_only`): it watches
+  /// nothing, builds, warms and heals nothing, and serves the generation `CURRENT` names.
+  read_only: bool,
   /// The extraction environment every rebuild runs under (F-M6): custom/dynamic language
   /// rules, ref specs, canaries, and injection config. Fixed at construction — REGISTRATION
   /// (any dlopen of a grammar .so) is the launching process's one-shot startup act; nothing
@@ -597,7 +600,8 @@ impl Server {
       .or_else(|| watch_root(&index_dir))
       .and_then(|src| src.canonicalize().ok())
       .filter(|src| src.is_dir());
-    let watch = source_root.as_deref().and_then(SourceWatch::start);
+    let read_only = vorpal_index::is_read_only();
+    let watch = if read_only { None } else { source_root.as_deref().and_then(SourceWatch::start) };
     if watch.is_some() && env.cpp_macro_include_roots.is_some() {
       env.cpp_macro_freshness = Some(Arc::new(
         vorpal_ingest::cpp_macro_freshness::MacroFreshness::default(),
@@ -617,13 +621,13 @@ impl Server {
       && vorpal_index::persisted_model_provenance(&generation).as_ref()
         == Some(&vorpal_index::model_provenance());
     let mut warm = None;
-    if autowarm_enabled() && generation.join("nodes.vseg").exists() && !tier_reconcilable {
+    if !read_only && autowarm_enabled() && generation.join("nodes.vseg").exists() && !tier_reconcilable {
       let warm_dir = index_dir.clone();
       warm = Some(std::thread::spawn(move || {
         let _ = vorpal_index::warm_ann_with(&warm_dir, vorpal_index::WarmOptions { text_index: true, ..Default::default() });
       }));
     }
-    let supervisor = if env.cpp_macro_include_roots.is_some() || env.cpp_macro_compiler.is_some() || !env.cpp_textual_include_contexts.is_empty() {
+    let supervisor = if read_only || env.cpp_macro_include_roots.is_some() || env.cpp_macro_compiler.is_some() || !env.cpp_textual_include_contexts.is_empty() {
       Supervisor::without_child()
     } else {
       Supervisor::discover()
@@ -635,10 +639,11 @@ impl Server {
     // and regress `CURRENT` — so the worker's debounce and supervised build live inside
     // `tick`/`refresh` instead, where commit ordering is provable.
     let proactive =
-      watch_rebuild && !std::env::var("VORPAL_WATCH_REBUILD").is_ok_and(|v| v == "0");
+      !read_only && watch_rebuild && !std::env::var("VORPAL_WATCH_REBUILD").is_ok_and(|v| v == "0");
     let mut server = Self {
       index_dir,
       profile,
+      read_only,
       env,
       supervisor,
       kg: None,
@@ -763,7 +768,8 @@ impl Server {
   /// Try to adopt the committed generation's tier (background). Preconditions mirror the
   /// overlay builder's: never while a committer is writing.
   fn spawn_live_ann_adopt(&mut self) {
-    if self.live_ann.is_some()
+    if self.read_only
+      || self.live_ann.is_some()
       || self.live_ann_task.is_some()
       || self.canonicalizing.is_some()
       || self.persisting.is_some()
@@ -859,7 +865,7 @@ impl Server {
   /// Start building the live overlay from the committed generation, unless one is already
   /// live, building, or disabled. Heavy (one product replay) — always a background thread.
   fn spawn_overlay_build(&mut self) {
-    if !overlay_enabled() || self.overlay.is_some() || self.overlay_building.is_some() {
+    if self.read_only || !overlay_enabled() || self.overlay.is_some() || self.overlay_building.is_some() {
       return;
     }
     // Retained fast paths re-extract with the BUNDLED extractor: under a custom extraction
@@ -1021,7 +1027,7 @@ impl Server {
   /// places) spawns the trailing warm once the runner finishes. `warm_ann` re-resolves
   /// `CURRENT` at spawn time, so the trailing warm covers everything the burst committed.
   fn request_warm(&mut self) {
-    if !autowarm_enabled() {
+    if self.read_only || !autowarm_enabled() {
       return;
     }
     // A healthy live tier IS the warm tier: per-edit maintenance replaces the ~full-build
@@ -1045,7 +1051,7 @@ impl Server {
 
   /// Spawn the pending warm if the policy says now (see `warm_spawn_due`).
   fn maybe_spawn_warm(&mut self) {
-    if !self.warm_pending {
+    if self.read_only || !self.warm_pending {
       return;
     }
     self.reap_warm();
@@ -1413,6 +1419,14 @@ impl Server {
   }
 
   fn ensure_fresh(&mut self) -> Result<(), String> {
+    if self.read_only {
+      // The owner commits; a reader follows `CURRENT` to the generation it names.
+      if self.kg_dir.as_deref().is_some_and(|served| *served != vorpal_kg::resolve_index_dir(&self.index_dir)) {
+        self.kg = None;
+        self.kg_dir = None;
+      }
+      return Ok(());
+    }
     self.advance_background();
     if self.env.cpp_macro_compiler.is_some() || !self.env.cpp_textual_include_contexts.is_empty() {
       // Native dependencies and all genuine include-context inputs must be
@@ -2125,6 +2139,9 @@ impl Server {
     }
     match tool {
       "index" => {
+        if self.read_only {
+          return Err(ToolError::coded("read_only", "this server reads an index another process owns; it builds none"));
+        }
         let src = str_arg("src")?;
         // Explicit cache-validity mode: `verify: true` selects content-authoritative
         // validation (immune to preserved-mtime edits); default is fast-stat.
