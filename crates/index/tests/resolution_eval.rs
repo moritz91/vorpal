@@ -535,6 +535,7 @@ fn typed_receivers_typescript_and_same_type_tie() {
     ],
     expected: &[
       ("s_new", "render", "calls", "constrained", "receiver-constructed"),
+      ("s_new", "Widget", "calls", "constrained", "import-bound"),
       ("tsuse.ts", "tsw.ts", "imports", "constrained", "import-path"),
       ("tsuse.ts", "Widget", "imports", "constrained", "qualifier-match"),
     ],
