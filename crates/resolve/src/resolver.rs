@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 5;
+pub const RESOLUTION_RULES_VERSION: u64 = 6;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -789,7 +789,8 @@ fn finish<'i>(
   if !local.is_empty() {
     return pick(local, edge, Confidence::LOCAL, candidates, guess_on_tie, via_qualifier);
   }
-  // A constructed name the file neither defines nor imports is not another file's (`RefForm::Constructed`).
+  // A constructed name the file neither defines nor imports is not another file's
+  // (`RefForm::Constructed`).
   if reference.form == RefForm::Constructed {
     return Resolution {
       target: None,
@@ -808,11 +809,21 @@ fn finish<'i>(
   // the candidate). For those referrers every private candidate is masked without looking
   // at its path — no interner round trip per candidate. Same admitted set, same order.
   let private_possible = from_path_text.ends_with(".rs") || from_path_text.ends_with(".java");
+  // A name called in a JavaScript module that no import of it binds is a local, a parameter
+  // or a global: never another file's definition, but maybe a function a declaration file
+  // declares, which is how globals are declared (`declare function $state<T>(…)`).
+  let unimported = reference.kind == RefKind::Call
+    && reference.form == RefForm::Bare
+    && reference.qualifier.is_none()
+    && table.unimported_in_module(reference.from_path, reference.name);
   visible.clear();
   visible.extend(
     set
       .iter()
       .filter(|s| {
+        if unimported {
+          return s.exported && s.kind == SymbolKind::Function && interner.text_of(s.path).ends_with(".d.ts");
+        }
         s.exported
           || (private_possible && privately_visible(interner.text_of(s.path), from_path_text))
       })
@@ -1263,6 +1274,21 @@ pub fn seed_import_bindings<'i>(
   }
   table.set_import_bindings(bindings);
   table.set_modules(module_files, stars);
+  // JavaScript and TypeScript: which files are modules, and the names their imports bind.
+  let mut js_modules = rustc_hash::FxHashSet::default();
+  let mut js_imported = rustc_hash::FxHashSet::default();
+  for reference in qualified_imports {
+    if !crate::Family::of_path(interner.text_of(reference.from_path)).is_javascript() {
+      continue;
+    }
+    js_modules.insert(reference.from_path);
+    let own = reference.qualifier.is_some_and(|q| interner.text_of(q) == OWN_MODULE);
+    let local = if reference.qualifier.is_some() { Some(reference.alias.unwrap_or(reference.name)) } else { reference.alias };
+    if let Some(local) = local.filter(|_| !own) {
+      js_imported.insert((reference.from_path, local));
+    }
+  }
+  table.set_js_modules(js_modules, js_imported);
   // Names a module passes on (`export { f } from`, `export *`) bind once the module's own do:
   // a few rounds follow chains of them.
   let named: Vec<(NameId<'i>, NameId<'i>, NameId<'i>, NameId<'i>)> = qualified_imports

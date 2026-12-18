@@ -172,3 +172,21 @@ fn new_binds_by_the_file_and_its_imports_and_never_by_the_name_alone() {
   // `Error` is the global and `Local` a local: an exported namesake elsewhere is no evidence.
   assert!(!got.iter().any(|c| c.0 == "app.js" && (c.1 == "Error" || c.1 == "Local")), "{got:#?}");
 }
+
+#[test]
+fn a_module_calls_no_other_file_by_a_name_it_does_not_import() {
+  let got = calls("unimported", &[
+    ("util.js", "export function helper() {}\nexport function render() {}\n"),
+    ("globals.d.ts", "declare function $state<T>(initial: T): T;\ninterface Suite { it: () => void }\n"),
+    ("app.js", "import { render } from 'some-package';\nexport function go(done) { helper(); render(); done(); it(); $state(1); }\n"),
+    ("script.js", "function legacy() { helper(); }\n"),
+  ]);
+  // Not imported: a local, a parameter or a global, never util.js's or an interface's field.
+  assert!(!got.iter().any(|c| c.0 == "app.js" && (c.1 == "helper" || c.1 == "it" || c.1 == "done")), "{got:#?}");
+  // Named by an import that names no file of the tree: the name's guess stays.
+  assert!(got.iter().any(|c| c.0 == "app.js" && c.1 == "render" && c.2 == "util.js"), "{got:#?}");
+  // A function a declaration file declares is how a global is declared.
+  assert!(got.iter().any(|c| c.0 == "app.js" && c.1 == "$state" && c.2 == "globals.d.ts"), "{got:#?}");
+  // A script (no import, require or export) shares one scope with the page's other scripts.
+  assert!(got.iter().any(|c| c.0 == "script.js" && c.1 == "helper" && c.2 == "util.js"), "{got:#?}");
+}

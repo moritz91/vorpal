@@ -7,7 +7,7 @@
 //! overhead *per shard* (hot names recur in every shard) and re-paid it during table
 //! absorption; at kernel scale that was a ~600 MB spike for ~58 MB of payload.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vorpal_kg::{Kg, NodeId, SymbolKind};
 
 use crate::intern::{Interner, NameId};
@@ -86,6 +86,12 @@ pub struct SymbolTable<'i> {
   module_files: FxHashMap<NodeId, NameId<'i>>,
   /// A module file's `export * from './other'`: the files it passes on everything of.
   star_exports: FxHashMap<NameId<'i>, Vec<NameId<'i>>>,
+  /// JavaScript and TypeScript files that import, require or export: modules, whose bare
+  /// names are their own, their imports' or the language's, never another file's.
+  js_modules: FxHashSet<NameId<'i>>,
+  /// `(file, local name)` for every name a JavaScript or TypeScript import binds, whether or
+  /// not it resolved (`import { render } from 'preact'`).
+  js_imported: FxHashSet<(NameId<'i>, NameId<'i>)>,
   /// Basename → every indexed file carrying it, as `(full path text, node)`, sorted by
   /// path at finalize — the candidate pool for root-relative import suffix matching
   /// ([`SymbolTable::file_by_suffix`]).
@@ -237,6 +243,18 @@ impl<'i> SymbolTable<'i> {
   pub(crate) fn set_modules(&mut self, files: FxHashMap<NodeId, NameId<'i>>, stars: FxHashMap<NameId<'i>, Vec<NameId<'i>>>) {
     self.module_files = files;
     self.star_exports = stars;
+  }
+
+  /// Install the JavaScript module facts (see the fields' docs).
+  pub(crate) fn set_js_modules(&mut self, modules: FxHashSet<NameId<'i>>, imported: FxHashSet<(NameId<'i>, NameId<'i>)>) {
+    self.js_modules = modules;
+    self.js_imported = imported;
+  }
+
+  /// Whether a bare `name` in `path` is a JavaScript module's name no import of it binds: a
+  /// local, a parameter or a global, never another file's definition.
+  pub(crate) fn unimported_in_module(&self, path: NameId<'i>, name: NameId<'i>) -> bool {
+    self.js_modules.contains(&path) && !self.js_imported.contains(&(path, name))
   }
 
   /// Every indexed file as `(path, node)`.
