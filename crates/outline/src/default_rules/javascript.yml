@@ -869,6 +869,114 @@ rule:
 name: $NAME
 isExported: false
 ---
+# CommonJS: a function a module exports by building it in place. `exports.f = function () {}`,
+# `module.exports.f = () => {}`, at the top of the file. Not marked exported: only a binding of the
+# module (`require`) reaches them, never a guess by the name alone.
+id: js-commonjs-export-function
+language: JavaScript
+role: item
+symbolType: function
+rule:
+  all:
+    - kind: assignment_expression
+    - has:
+        field: left
+        kind: member_expression
+        all:
+          - has:
+              field: object
+              regex: '^(module\.)?exports$'
+          - has:
+              field: property
+              kind: property_identifier
+              pattern: $NAME
+    - has:
+        field: right
+        any:
+          - kind: function_expression
+          - kind: arrow_function
+          - kind: generator_function
+    - inside:
+        kind: expression_statement
+        stopBy: neighbor
+        inside:
+          kind: program
+          stopBy: neighbor
+name: $NAME
+isExported: false
+---
+# CommonJS: the functions of the object a module exports, `module.exports = { f() {}, g: () => {} }`.
+id: js-commonjs-export-member
+language: JavaScript
+role: item
+symbolType: function
+rule:
+  all:
+    - any:
+        - all:
+            - kind: pair
+            - has:
+                field: key
+                kind: property_identifier
+                pattern: $NAME
+            - has:
+                field: value
+                any:
+                  - kind: function_expression
+                  - kind: arrow_function
+                  - kind: generator_function
+        - all:
+            - kind: method_definition
+            - has:
+                field: name
+                kind: property_identifier
+                pattern: $NAME
+    - inside:
+        kind: object
+        stopBy: neighbor
+        inside:
+          kind: assignment_expression
+          stopBy: neighbor
+          has:
+            field: left
+            regex: '^module\.exports$'
+          inside:
+            kind: expression_statement
+            stopBy: neighbor
+            inside:
+              kind: program
+              stopBy: neighbor
+name: $NAME
+isExported: false
+---
+# CommonJS: the one named function a module is, `module.exports = function main() {}`.
+id: js-commonjs-export-whole-function
+language: JavaScript
+role: item
+symbolType: function
+rule:
+  all:
+    - any:
+        - kind: function_expression
+        - kind: generator_function
+    - has:
+        field: name
+        pattern: $NAME
+    - inside:
+        kind: assignment_expression
+        stopBy: neighbor
+        has:
+          field: left
+          regex: '^module\.exports$'
+        inside:
+          kind: expression_statement
+          stopBy: neighbor
+          inside:
+            kind: program
+            stopBy: neighbor
+name: $NAME
+isExported: false
+---
 id: js-class-constructor
 language: JavaScript
 role: member

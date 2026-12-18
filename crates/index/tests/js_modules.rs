@@ -127,3 +127,30 @@ fn a_package_stays_unbound_and_a_class_module_means_its_member() {
   assert!(got.contains(&bound("app.js", "method walk", "lib/walker.js")), "the class's member, not the helper: {got:#?}");
   assert!(!got.iter().any(|c| c.0 == "app.js" && c.1 == "walk"), "{got:#?}");
 }
+
+#[test]
+fn functions_built_into_the_exports_are_definitions_a_require_reaches() {
+  let got = calls("built-in-place", &[
+    ("lib/props.js", "exports.one = function () {};\nmodule.exports.two = () => 2;\nexports.three = function named() {};\n"),
+    ("lib/object.js", "module.exports = {\n  first() {},\n  second: function () {},\n  third: () => 3,\n  data: { nested() {} },\n};\n"),
+    ("lib/whole.js", "module.exports = function createApp() {};\n"),
+    ("other.js", "function first() {}\nfunction one() {}\nfunction nested() {}\n"),
+    ("app.js", "const p = require('./lib/props');\nconst { first, second } = require('./lib/object');\nconst o = require('./lib/object.js');\nconst app = require('./lib/whole');\nfunction run() { p.one(); p.two(); p.three(); first(); second(); o.third(); app(); o.data.nested(); }\n"),
+    ("guess.js", "function go() { one(); first(); }\n"),
+  ]);
+  for want in [
+    bound("app.js", "one", "lib/props.js"),
+    bound("app.js", "two", "lib/props.js"),
+    bound("app.js", "three", "lib/props.js"),
+    bound("app.js", "first", "lib/object.js"),
+    bound("app.js", "second", "lib/object.js"),
+    bound("app.js", "third", "lib/object.js"),
+    bound("app.js", "createApp", "lib/whole.js"),
+  ] {
+    assert!(got.contains(&want), "missing {want:?} in {got:#?}");
+  }
+  // Only what the object itself holds is the module's: `data.nested` is no definition of it.
+  assert!(!got.iter().any(|c| c.1 == "nested" && c.2 == "lib/object.js"), "{got:#?}");
+  // Nor are they found by their name alone, which stays with the definitions it had.
+  assert!(!got.iter().any(|c| c.0 == "guess.js" && c.2.starts_with("lib/")), "{got:#?}");
+}
