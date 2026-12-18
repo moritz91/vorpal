@@ -158,5 +158,12 @@ guesses moved from code to a declaration (Preact 22, Svelte 32). Of a sample of 
 nearly all were wrong: parameters and locals (`fn`, `resolve`, `next`, `body`) reaching whatever
 another file defines, minified code reaching a class `a` of a page. Lost and right: Loom's tests
 calling functions of a page whose script they load at run time, and a generated bundle's calls
-of the modules it was built from. Not yet seen as imported: names destructured from a package's
-`require` (`const { render } = require('preact/compat')`), 7 calls in these projects.
+of the modules it was built from.
+
+Names a file takes from a package by `require` (`const { render } = require('preact/compat')`)
+are its imports as `import { render } from 'preact/compat'` makes them (2026-12-18): on the same
+projects, 5 calls changed, 3 to the right definition (Preact's `render`, `hydrate`, `useMemo`)
+and 2 to a wrong one (`resolve` of `node:path` guessed in the tree, as an `import` of it is).
+Not seen as a module: a file that only exports declarations (`export function f`), with no
+import, require or export list; about 75 guesses in these projects come from such files, most
+of them to declarations' functions, which the rule keeps anyway.

@@ -176,11 +176,15 @@ fn new_binds_by_the_file_and_its_imports_and_never_by_the_name_alone() {
 #[test]
 fn a_module_calls_no_other_file_by_a_name_it_does_not_import() {
   let got = calls("unimported", &[
-    ("util.js", "export function helper() {}\nexport function render() {}\n"),
+    ("util.js", "export function helper() {}\nexport function render() {}\nexport function draw() {}\n"),
     ("globals.d.ts", "declare function $state<T>(initial: T): T;\ninterface Suite { it: () => void }\n"),
     ("app.js", "import { render } from 'some-package';\nexport function go(done) { helper(); render(); done(); it(); $state(1); }\n"),
     ("script.js", "function legacy() { helper(); }\n"),
+    ("node.cjs", "const { draw } = require('some-package');\nfunction go() { draw(); helper(); }\nmodule.exports = { go };\n"),
   ]);
+  // A package's `require` names its names as `import` does.
+  assert!(got.iter().any(|c| c.0 == "node.cjs" && c.1 == "draw" && c.2 == "util.js"), "{got:#?}");
+  assert!(!got.iter().any(|c| c.0 == "node.cjs" && c.1 == "helper"), "{got:#?}");
   // Not imported: a local, a parameter or a global, never util.js's or an interface's field.
   assert!(!got.iter().any(|c| c.0 == "app.js" && (c.1 == "helper" || c.1 == "it" || c.1 == "done")), "{got:#?}");
   // Named by an import that names no file of the tree: the name's guess stays.
