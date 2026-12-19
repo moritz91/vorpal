@@ -167,3 +167,13 @@ and 2 to a wrong one (`resolve` of `node:path` guessed in the tree, as an `impor
 Not seen as a module: a file that only exports declarations (`export function f`), with no
 import, require or export list; about 75 guesses in these projects come from such files, most
 of them to declarations' functions, which the rule keeps anyway.
+
+## Not followed: functions stored in a shared global object (2026-12-19)
+
+Scripts without modules often share functions through one global object: a file fills
+`window.App.items = { equip: equip, … }`, another calls `App.items.equip(w)`. Vorpal does not
+link such calls. A link could be proven when the object is filled once, by a literal whose
+values are functions of the filling file, and reached by one alias; but that needs new
+per-file facts and a join across files. Counted on the projects above, the pattern mattered
+in only one of them (about 660 calls), so it is not planned: following it would serve one
+project's conventions rather than JavaScript's.
