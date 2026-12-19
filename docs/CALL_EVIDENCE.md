@@ -225,8 +225,7 @@ Measured on this repository against the commit before: calls written with a crat
 second call on their line), none lost or moved; no definition's id changed. Loom's daemon gained
 9 links (`loom_vcs_mem::watch_copy(…)` and kin) and 2 moved to the function a grouped `use`
 names (`use super::{knowledge::{list, …}}`, guessed into another module's `list` before);
-vcs-lab is unchanged. Still unlinked: enum variants used as constructors
-(`records::Selected::Hits(…)`).
+vcs-lab is unchanged.
 
 ## Rust: calls inside expression macros (2026-12-19)
 
@@ -236,8 +235,15 @@ none of the code it tests. The arguments of the standard macros whose arguments 
 (`assert!`, `assert_eq!`, `assert_ne!`, their `debug_` forms, `format!`, `print!`, `println!`,
 `eprint!`, `eprintln!`, `write!`, `writeln!`, `panic!`, `dbg!`, `vec!`, `todo!`, `unimplemented!`,
 `unreachable!`) are now parsed again as expressions, nested ones included, and their calls bind
-like any other, at their places in the file. User macros (`macro_rules!`) and `matches!`'s pattern
-stay unparsed: their arguments needn't be expressions.
+like any other, at their places in the file. `matches!(expr, pattern if guard)` parses as
+`match expr { pattern if guard => () }`, so the expression and the guard call and the pattern
+matches (its variants are no calls): this repository +51 call links, vcs-lab +90, Loom +16
+(2026-12-19, later the same day). User macros (`macro_rules!`) stay unparsed: their arguments
+needn't be expressions.
+
+Tuple variants used as constructors (`Merge::Conflicts(c)`) were already linked; what looked
+unlinked in a text search were patterns (`Cell::Text(t) => …`, `if let`, `matches!`'s pattern),
+which are not calls.
 
 Measured against the commit before: Rust call links in this repository 19,735 → 22,536, vcs-lab
 10,975 → 14,222, Loom's daemon 3,982 → 4,986; none lost or moved, no definition's id changed. A
