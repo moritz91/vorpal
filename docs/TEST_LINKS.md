@@ -12,7 +12,9 @@ Test code that other test code calls (a helper, a fixture builder) is walked thr
 reported, so the answer names tests themselves: a `#[test]` function, or a JavaScript test file,
 whose top-level `it(...)` and `describe(...)` calls belong to the file. Each answer states how
 many calls lie between the test and the definition, the definitions it goes through, and the
-weakest link's grade. The walk goes 3 calls back by default (`max_depth`, 1 to 6).
+weakest link's grade. The walk goes 3 calls back by default (`max_depth`, 1 to 6). In a context
+pack a JavaScript test file appears as a test item at the line of its call toward the definition
+(the line's text is its source); packs before 2026-12-19 left such files out.
 
 ## How well it works (2026-12-19)
 

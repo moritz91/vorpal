@@ -211,6 +211,9 @@ impl Searcher {
     let is_row = |id: u64| kg.node(NodeId::new(id)).is_some_and(|view| crate::textpostings::is_text_row(&view));
     // candidate id → (value, role, why, grade, anchor)
     let mut best: HashMap<u64, Offer> = HashMap::new();
+    // A test that is a whole file (a JavaScript test file: its `it(...)` calls belong to the file)
+    // → the definition it calls on the way to the anchor: its item shows that call's line.
+    let mut file_tests: HashMap<u64, u64> = HashMap::new();
     let mut offer = |id: u64, value: f32, role: &'static str, why: String, grade: Option<&'static str>, anchor: Option<u64>| {
       let slot = best.entry(id).or_insert((f32::MIN, role, String::new(), None, None));
       if value > slot.0 {
@@ -263,7 +266,11 @@ impl Searcher {
       }
       // The nearest tests, through up to TESTS_DEPTH calls; a farther test is worth less.
       let tests = crate::tests_for::tests_for(kg, node, crate::tests_for::TESTS_DEPTH, PER_RELATION * 4);
-      for hit in tests.into_iter().filter(|hit| is_row(hit.test)).take(PER_RELATION) {
+      let is_file = |id: u64| kg.node(NodeId::new(id)).is_some_and(|v| v.kind == vorpal_kg::SymbolKind::File);
+      for hit in tests.into_iter().filter(|hit| is_row(hit.test) || is_file(hit.test)).take(PER_RELATION) {
+        if is_file(hit.test) {
+          file_tests.entry(hit.test).or_insert(hit.via.first().copied().unwrap_or(anchor));
+        }
         let why = match hit.via.first().and_then(|&v| kg.node(NodeId::new(v))) {
           Some(first) => format!("tests {name} through {} ({} calls)", first.name, hit.depth),
           None => format!("tests {name}"),
@@ -291,7 +298,24 @@ impl Searcher {
         })
         .as_deref();
       let (start, end) = (node.span[0] as usize, node.span[1] as usize);
+      // A test file: the line of its first call toward the anchor, as its lines and source.
+      let site = file_tests.get(&id).and_then(|&callee| {
+        let at = kg
+          .evidence_from(NodeId::new(id))
+          .into_iter()
+          .filter(|row| row.outcome == vorpal_kg::EvidenceOutcome::Edge && u64::from(row.to) == callee && EdgeType(row.etype).base() == EdgeType::CALLS)
+          .map(|row| row.span_start as usize)
+          .min()?;
+        let b = bytes?;
+        (at < b.len()).then(|| {
+          let line_start = b[..at].iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+          let line_end = b[at..].iter().position(|&c| c == b'\n').map_or(b.len(), |i| at + i);
+          let line = line_of(b, at);
+          ([line, line], String::from_utf8_lossy(&b[line_start..line_end]).trim().to_string())
+        })
+      });
       let (lines, source) = match bytes {
+        _ if site.is_some() => site.map(|(lines, text)| (Some(lines), Some(text))).unwrap_or_default(),
         Some(b) if start < end && end <= b.len() => {
           let mut cut = end.min(start + BODY_BYTES);
           while cut > start && std::str::from_utf8(&b[start..cut]).is_err() {
