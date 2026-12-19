@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 7;
+pub const RESOLUTION_RULES_VERSION: u64 = 8;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -375,7 +375,7 @@ impl Resolver {
         candidates: 0, reason: ResolveReason::None, alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0) };
     }
     // A package's entry point (a `package.json` fact) is data for the package map, no import.
-    if reference.kind == RefKind::Import && is_package_fact(interner, reference) {
+    if reference.kind == RefKind::Import && is_manifest_fact(interner, reference) {
       return Resolution { target: None, edge, confidence: Confidence::NONE,
         candidates: 0, reason: ResolveReason::None, alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0) };
     }
@@ -541,6 +541,23 @@ impl Resolver {
           alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
         };
       }
+    }
+    // A Rust call through a crate's name (`vorpal_index::build_index()`): what the crate's root
+    // file defines or re-exports (`pub use`) under the name. Not found there, the path's other
+    // readings below still apply.
+    if reference.form == RefForm::Static
+      && from_family == crate::Family::of_path("a.rs")
+      && let Some(root) = reference.qualifier.and_then(|q| table.crate_root(interner.text_of(q)))
+      && let Some(target) = table.exported_from(reference.name, interner.intern(root))
+    {
+      return Resolution {
+        target: Some(target),
+        edge,
+        confidence: Confidence::CROSS_FILE,
+        candidates: candidates.len(),
+        reason: ResolveReason::Qualified,
+        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      };
     }
     if candidates.is_empty() {
       return Resolution {
@@ -962,7 +979,7 @@ fn resolve_import_path<'i>(
   reference: &Reference<'i>,
   buf: &mut String,
 ) -> Option<(NodeId, NameId<'i>)> {
-  if is_package_fact(interner, reference) {
+  if is_manifest_fact(interner, reference) {
     return None;
   }
   let name = interner.text_of(reference.name);
@@ -1028,9 +1045,17 @@ pub const OWN_MODULE: &str = "#self";
 /// the target as written). Facts feed the package map and resolve to nothing themselves.
 pub const PACKAGE_FACT: &str = "#package:";
 
-/// Whether `reference` is a package fact ([`PACKAGE_FACT`]).
-pub(crate) fn is_package_fact(interner: &Interner, reference: &Reference<'_>) -> bool {
-  reference.qualifier.is_some_and(|q| interner.text_of(q).starts_with(PACKAGE_FACT))
+/// The qualifier of a crate fact: an import reference from a `Cargo.toml` naming its library
+/// crate (`name`, as code spells it) and root file (`alias`, as written). Like package facts,
+/// data for a map that resolves to nothing itself.
+pub const CRATE_FACT: &str = "#crate";
+
+/// Whether `reference` is a manifest's fact ([`PACKAGE_FACT`], [`CRATE_FACT`]).
+pub(crate) fn is_manifest_fact(interner: &Interner, reference: &Reference<'_>) -> bool {
+  reference.qualifier.is_some_and(|q| {
+    let q = interner.text_of(q);
+    q.starts_with(PACKAGE_FACT) || q == CRATE_FACT
+  })
 }
 
 /// `(package name, subpath)` of a bare module specifier: `zod/v4` → (`zod`, `./v4`),
@@ -1277,8 +1302,11 @@ fn package_map(interner: &Interner, imports: &[Reference<'_>]) -> rustc_hash::Fx
   let mut map: rustc_hash::FxHashMap<String, (NameId<'_>, Vec<(String, String)>)> = rustc_hash::FxHashMap::default();
   let mut claimed_twice = rustc_hash::FxHashSet::default();
   let mut buf = String::new();
-  for reference in imports.iter().filter(|r| r.kind == RefKind::Import && is_package_fact(interner, r)) {
+  for reference in imports.iter().filter(|r| r.kind == RefKind::Import && is_manifest_fact(interner, r)) {
     let (Some(qualifier), Some(target)) = (reference.qualifier, reference.alias) else { continue };
+    if interner.text_of(qualifier) == CRATE_FACT {
+      continue;
+    }
     let name = interner.text_of(reference.name).to_string();
     let subpath = interner.text_of(qualifier)[PACKAGE_FACT.len()..].to_string();
     join_normalize_into(parent_dir(interner.text_of(reference.from_path)), interner.text_of(target), &mut buf);
@@ -1290,6 +1318,19 @@ fn package_map(interner: &Interner, imports: &[Reference<'_>]) -> rustc_hash::Fx
     entry.1.push((subpath, buf.clone()));
   }
   map.into_iter().filter(|(name, _)| !claimed_twice.contains(name)).map(|(name, (_, entries))| (name, entries)).collect()
+}
+
+/// Crate name → its root file, from the crate facts among `imports` ([`CRATE_FACT`]). A name two
+/// manifests claim is left out.
+fn crate_map(interner: &Interner, imports: &[Reference<'_>]) -> rustc_hash::FxHashMap<String, String> {
+  let mut map: rustc_hash::FxHashMap<String, Option<String>> = rustc_hash::FxHashMap::default();
+  let mut buf = String::new();
+  for reference in imports.iter().filter(|r| r.kind == RefKind::Import && r.qualifier.is_some_and(|q| interner.text_of(q) == CRATE_FACT)) {
+    let Some(root) = reference.alias else { continue };
+    join_normalize_into(parent_dir(interner.text_of(reference.from_path)), interner.text_of(root), &mut buf);
+    map.entry(interner.text_of(reference.name).to_string()).and_modify(|known| *known = None).or_insert_with(|| Some(buf.clone()));
+  }
+  map.into_iter().filter_map(|(name, root)| Some((name, root?))).collect()
 }
 
 pub fn seed_import_bindings<'i>(
@@ -1305,6 +1346,7 @@ pub fn seed_import_bindings<'i>(
   use rayon::prelude::*;
   // The tree's packages first: an import of one by name binds like a relative one.
   table.set_packages(package_map(interner, qualified_imports));
+  table.set_crates(crate_map(interner, qualified_imports));
   let table_ref: &SymbolTable<'i> = table;
   let threads = rayon::current_num_threads().max(1);
   let chunk_size = qualified_imports.len().div_ceil(threads * 2).max(1);
@@ -1380,11 +1422,22 @@ pub fn seed_import_bindings<'i>(
   table.set_js_modules(js_modules, js_imported);
   // Names a module passes on (`export { f } from`, `export *`) bind once the module's own do:
   // a few rounds follow chains of them.
-  let named: Vec<(NameId<'i>, NameId<'i>, NameId<'i>, NameId<'i>)> = qualified_imports
+  let mut named: Vec<(NameId<'i>, NameId<'i>, NameId<'i>, NameId<'i>)> = qualified_imports
     .iter()
     .filter(|r| r.qualifier.is_some_and(|q| is_module_spec(table, interner.text_of(q))))
     .filter_map(|r| Some((r.from_path, r.alias.unwrap_or(r.name), imported_module(interner, table, r, &mut buf)?, r.name)))
     .collect();
+  // Rust: `use vk::{load_store}` where the crate's root re-exports the name (`pub use store::load
+  // as load_store`) binds once the root's own `pub use` does.
+  named.extend(
+    qualified_imports
+      .iter()
+      .filter(|r| r.kind == RefKind::Import && crate::Family::of_path(interner.text_of(r.from_path)) == crate::Family::of_path("a.rs"))
+      .filter_map(|r| {
+        let root = table.crate_root(interner.text_of(r.qualifier?))?;
+        Some((r.from_path, r.alias.unwrap_or(r.name), interner.intern(root), r.name))
+      }),
+  );
   for _ in 0..8 {
     let found: Vec<((NameId<'i>, NameId<'i>), NodeId)> = named
       .iter()

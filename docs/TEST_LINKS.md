@@ -47,9 +47,9 @@ changed alongside isn't necessarily a test of each of them.
 
 - **Tests that reach code in another process:** over HTTP, by starting a binary or script, or
   in a browser.
-- **Calls Vorpal does not link:** methods on a value of unknown type, dynamic dispatch, and Rust
-  calls written with the crate's name (`demo::mid()` from an integration test; `use demo::mid;`
-  then `mid()` is linked).
+- **Calls Vorpal does not link:** methods on a value of unknown type, dynamic dispatch, and calls
+  inside Rust macro arguments (`assert_eq!(f(x), …)`). Rust calls written with the crate's name
+  (`demo::mid()`) are linked since 2026-12-19 (CALL_EVIDENCE.md); the measurement above predates it.
 - **JavaScript tests that import their own package by its name** were a gap until the package
   map (CALL_EVIDENCE.md, "A package's own name", 2026-12-19); the measurement above predates it.
 - **Long pipelines:** a test that runs a whole build reaches most of a crate, but only the first

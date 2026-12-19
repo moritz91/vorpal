@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 8;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 9;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3075,6 +3075,11 @@ fn emit_imports<'t>(
     emit_local_exports(node, from, pending);
     return;
   }
+  // Rust's grouped `use a::{b, c::d, e as f}`: one import per name, as if written one by one.
+  if let Some(list) = select_all(node, &ispec.target).into_iter().find(|t| matches!(t.kind().as_ref(), "scoped_use_list" | "use_list")) {
+    emit_use_list(&list, None, from, range.start as u32, range.end as u32, pending);
+    return;
+  }
   for target in select_all(node, &ispec.target) {
     let name = if ispec.string_target {
       literal_import_name(&target)
@@ -3341,6 +3346,74 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
     args: Vec::new(),
     call_shape: 0,
   }));
+}
+
+/// The names of a Rust use list (`{b, c::d, e as f, g::{h}}`) under `qualifier`, the last
+/// segment of the path before them, as one import each: `c::d` qualifies `d` by `c`, a nested
+/// group by its own path, `e as f` binds `f`. `self`, `crate`, `super` and globs name no
+/// definition to bind and are skipped; a relative head (`crate`, `super`, `self`) qualifies
+/// nothing checkable, as in single imports ([`import_qualifier`]).
+fn emit_use_list<'t>(
+  node: &SgNode<'t>,
+  qualifier: Option<Cow<'t, str>>,
+  from: NodeId,
+  start: u32,
+  end: u32,
+  pending: &mut Vec<Pending<'t>>,
+) {
+  let checkable = |path: Option<SgNode<'t>>| -> Option<Cow<'t, str>> {
+    let name = callee_name(&path?)?;
+    (!matches!(name.as_ref(), "crate" | "super" | "self")).then_some(name)
+  };
+  match node.kind().as_ref() {
+    "scoped_use_list" => {
+      let qualifier = match node.field("path") {
+        Some(path) => checkable(Some(path)),
+        None => qualifier,
+      };
+      if let Some(list) = node.field("list") {
+        emit_use_list(&list, qualifier, from, start, end, pending);
+      }
+    }
+    "use_list" => {
+      for item in node.children().filter(|c| c.is_named()) {
+        let (name, qualifier, alias) = match item.kind().as_ref() {
+          "identifier" => (Some(item.text()), qualifier.clone(), None),
+          "scoped_identifier" => (item.field("name").map(|n| n.text()), checkable(item.field("path")), None),
+          "use_as_clause" => {
+            let Some(path) = item.field("path") else { continue };
+            let (name, qualifier) = if path.kind() == "scoped_identifier" {
+              (path.field("name").map(|n| n.text()), checkable(path.field("path")))
+            } else {
+              (Some(path.text()), qualifier.clone())
+            };
+            (name, qualifier, import_alias(&item))
+          }
+          "scoped_use_list" | "use_list" => {
+            emit_use_list(&item, qualifier.clone(), from, start, end, pending);
+            continue;
+          }
+          _ => continue,
+        };
+        let Some(name) = name.filter(|n| !matches!(n.as_ref(), "self" | "crate" | "super")) else { continue };
+        let form = if qualifier.is_some() { RefForm::Static } else { RefForm::Bare };
+        pending.push(Pending::Ready(RawRef {
+          from,
+          name,
+          kind: RefKind::Import,
+          start,
+          end,
+          qualifier,
+          form,
+          alias,
+          receiver: None,
+          args: Vec::new(),
+          call_shape: 0,
+        }));
+      }
+    }
+    _ => {}
+  }
 }
 
 /// The local rebinding an aliased import introduces for `target`: `aliased_import`

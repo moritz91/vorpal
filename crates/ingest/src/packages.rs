@@ -132,6 +132,61 @@ fn flatten(value: &Json, out: &mut Vec<String>) {
   }
 }
 
+/// Whether `path` is a Cargo manifest (`Cargo.toml`), whose library crate's name and root are
+/// captured.
+pub(crate) fn is_cargo_manifest(path: &str) -> bool {
+  path.rsplit(['/', '\\']).next() == Some("Cargo.toml")
+}
+
+/// `(crate name as code spells it, root file as written)` of a manifest's library: `[lib] name`
+/// or `[package] name` with `-` as `_`, and `[lib] path` or `src/lib.rs`. `None` without a
+/// `[package]` (a workspace's own manifest). Read line by line: `[section]` headers and
+/// `key = "value"` lines, which is how manifests write these keys.
+pub(crate) fn crate_root(source: &str) -> Option<(String, String)> {
+  let (mut section, mut package, mut lib_name, mut lib_path) = (String::new(), None, None, None);
+  for line in source.lines() {
+    let line = line.trim();
+    if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+      section = header.trim().to_string();
+      continue;
+    }
+    let Some((key, value)) = line.split_once('=') else { continue };
+    let value = value.trim();
+    let Some(value) = value.strip_prefix('"').and_then(|v| v.split('"').next()) else { continue };
+    match (section.as_str(), key.trim()) {
+      ("package", "name") => package = Some(value.to_string()),
+      ("lib", "name") => lib_name = Some(value.to_string()),
+      ("lib", "path") => lib_path = Some(value.to_string()),
+      _ => {}
+    }
+  }
+  let name = lib_name.or(package)?.replace('-', "_");
+  Some((name, lib_path.unwrap_or_else(|| "src/lib.rs".to_string())))
+}
+
+/// A Cargo manifest's library crate as one product reference from the file itself (entity 0):
+/// `name` the crate, qualifier [`vorpal_resolve::CRATE_FACT`], `alias` its root as written.
+pub(crate) fn crate_refs(source: &str) -> Vec<RefParts<'static>> {
+  crate_root(source)
+    .map(|(name, root)| RefParts {
+      from_entity_index: 0,
+      name: Cow::Owned(name),
+      kind: crate::product::refkind_tag(vorpal_resolve::RefKind::Import),
+      start: 0,
+      end: 0,
+      qualifier: Some(Cow::Borrowed(vorpal_resolve::CRATE_FACT)),
+      form: crate::product::refform_tag(vorpal_resolve::RefForm::Bare),
+      alias: Some(Cow::Owned(root)),
+      receiver: None,
+      receiver_type: None,
+      receiver_type_origin: 0xFF,
+      call_shape: 0,
+      args: Vec::new(),
+    })
+    .into_iter()
+    .collect()
+}
+
 /// The manifest's entry points as product references from the file itself (entity 0).
 pub(crate) fn package_refs(source: &str) -> Vec<RefParts<'static>> {
   let (name, entries) = entry_points(source);
@@ -175,6 +230,14 @@ mod tests {
       ("./package.json", "./package.json"),
       (".", "src/index.ts"),
     ]);
+  }
+
+  #[test]
+  fn a_cargo_manifest_names_its_library_crate_and_root() {
+    assert_eq!(crate_root("[package]\nname = \"vorpal-index\"\nversion = \"0.1.0\"\n[dependencies]\nname = \"x\"\n"), Some(("vorpal_index".to_string(), "src/lib.rs".to_string())));
+    assert_eq!(crate_root("[package]\nname = \"vorpal\"\n\n[lib]\nname = \"vorpal_cli\"\npath = \"src/lib.rs\"\n"), Some(("vorpal_cli".to_string(), "src/lib.rs".to_string())));
+    assert_eq!(crate_root("[workspace]\nmembers = [\"crates/*\"]\n"), None);
+    assert!(is_cargo_manifest("crates/kg/Cargo.toml") && !is_cargo_manifest("crates/kg/Cargo.lock"));
   }
 
   #[test]
