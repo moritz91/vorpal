@@ -33,6 +33,7 @@ pub mod chunks;
 pub mod callsite;
 pub mod trigrams;
 pub mod scope;
+pub mod tests_for;
 pub use scope::{PathScope, ScopeSpec, default_layout_root};
 
 use std::collections::{HashMap, HashSet};

@@ -5,7 +5,8 @@
 //! the caller names ([`ContextFocus`]: definitions, files) and the query planner's top hits
 //! for its text (with their retrieval provenance). Around the strongest anchors
 //! the graph adds what an engineer reads next — the callees (upstream), the callers
-//! (downstream, with the call-site line), the tests that call it, and verified near-clones —
+//! (downstream, with the call-site line), the nearest tests (through up to three calls,
+//! [`crate::tests_for`]), and verified near-clones —
 //! each labelled with the edge and its resolution grade. Similarity of embeddings is never
 //! presented as a relation here: `similar` items come only from the graph's MinHash
 //! `SIMILAR_TO` edges (measured token-shingle overlap).
@@ -16,7 +17,7 @@
 //! signature (value order), then the most valuable are upgraded to their source while the
 //! budget lasts. Values: a named definition = 1; the `r`-th most used definition of a named
 //! file = 0.5/(1+r/4); anchor at fused rank `r` = 1/(1+r); a related item = its anchor's
-//! value × the role factor (callee/caller 0.5, test 0.4, similar 0.3), best kept. Tokens are
+//! value × the role factor (callee/caller 0.5, test 0.4 / calls between, similar 0.3), best kept. Tokens are
 //! estimated as bytes / 4. Source text comes only through `read_indexed_source_with`
 //! (verified against the generation), so line numbers and bodies match the graph that
 //! answered; an unverifiable file contributes signatures only.
@@ -111,7 +112,7 @@ pub struct ContextPack {
 /// One candidate's best offer: (value, role, why, edge grade, anchor).
 type Offer = (f32, &'static str, String, Option<&'static str>, Option<u64>);
 
-fn grade_label(confidence: u8) -> &'static str {
+pub(crate) fn grade_label(confidence: u8) -> &'static str {
   match confidence {
     100.. => "exact",
     85..=99 => "constrained",
@@ -256,15 +257,18 @@ impl Searcher {
         offer(n.raw(), value * 0.5, "callee", format!("called by {name}"), Some(grade_label(conf)), Some(anchor));
       }
       let callers = by_degree(kg.incoming_with_confidence(node, EdgeType::CALLS));
-      let (tests, users): (Vec<_>, Vec<_>) = callers
-        .into_iter()
-        .filter(|&(n, _)| is_row(n.raw()))
-        .partition(|&(n, _)| kg.node(n).is_some_and(|v| crate::path_class(v.path) == crate::PathClass::Test));
-      for (n, conf) in users.into_iter().filter(|&(_, c)| c >= 85).take(PER_RELATION) {
+      let users = callers.into_iter().filter(|&(n, _)| is_row(n.raw()) && !crate::tests_for::is_test_code(kg, n));
+      for (n, conf) in users.filter(|&(_, c)| c >= 85).take(PER_RELATION) {
         offer(n.raw(), value * 0.5, "caller", format!("calls {name}"), Some(grade_label(conf)), Some(anchor));
       }
-      for (n, conf) in tests.into_iter().take(PER_RELATION) {
-        offer(n.raw(), value * 0.4, "test", format!("tests {name}"), Some(grade_label(conf)), Some(anchor));
+      // The nearest tests, through up to TESTS_DEPTH calls; a farther test is worth less.
+      let tests = crate::tests_for::tests_for(kg, node, crate::tests_for::TESTS_DEPTH, PER_RELATION * 4);
+      for hit in tests.into_iter().filter(|hit| is_row(hit.test)).take(PER_RELATION) {
+        let why = match hit.via.first().and_then(|&v| kg.node(NodeId::new(v))) {
+          Some(first) => format!("tests {name} through {} ({} calls)", first.name, hit.depth),
+          None => format!("tests {name}"),
+        };
+        offer(hit.test, value * 0.4 / f32::from(hit.depth), "test", why, Some(grade_label(hit.confidence)), Some(anchor));
       }
       for (n, conf) in kg.outgoing_with_confidence(node, EdgeType::SIMILAR_TO).into_iter().take(PER_RELATION) {
         if is_row(n.raw()) {

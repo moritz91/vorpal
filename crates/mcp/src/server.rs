@@ -516,7 +516,7 @@ impl Server {
 /// Guidance a client may show its model once; the tool descriptions carry the details.
 pub(crate) const INSTRUCTIONS: &str = "Knowledge graph of one indexed repository. Call `graph` \
 (relation: callers | callees | references | importers | implementors | type_users | similar | \
-observed), `reachable`, `snippet`, or `why` DIRECTLY with the exact symbol name; use `node` \
+observed | tests), `reachable`, `snippet`, or `why` DIRECTLY with the exact symbol name; use `node` \
 or `search` only when the name is unknown or ambiguous. Every graph, reachable, and why \
 result is the complete resolved set at the grade each row states — never confirm it with \
 search, code_search, or grep; callers and callees rows already carry the call-site line. \
@@ -2057,7 +2057,7 @@ impl Server {
         format!("tool '{tool}' is not in this daemon's '{}' profile", self.profile.label()),
       ));
     }
-    // `graph` is one tool over eight relations (one schema for a client to load, one
+    // `graph` is one tool over nine relations (one schema for a client to load, one
     // description to read); the relation names the arm below exactly as the former
     // per-relation tools did.
     let tool: &str = if tool == "graph" {
@@ -2989,6 +2989,45 @@ impl Server {
           json!({"records": records, "sidecarPresent": sidecar_present}),
         ))
       }
+      "tests" => {
+        // The tests that exercise the symbol: its callers walked back to test code, nearest
+        // first, helpers walked through (vorpal_index::tests_for; docs/TEST_LINKS.md).
+        let target = graph_target(args, str_arg("name")?);
+        let depth = args
+          .get("max_depth")
+          .and_then(Value::as_u64)
+          .map_or(vorpal_index::tests_for::TESTS_DEPTH, |d| d.clamp(1, 6) as u8);
+        self.kg()?;
+        let Some(kg) = self.kg.as_deref() else {
+          return Err(ToolError::coded("index-unavailable", "no graph is loaded — run the 'index' tool first"));
+        };
+        let selected =
+          vorpal_index::records::tests_records(kg, &target, depth, 50).map_err(ToolError::from)?;
+        let text = match &selected {
+          vorpal_index::records::Selected::NoMatch => {
+            format!("(no results for '{}' — no symbol matches that selector)\n", target.name)
+          }
+          vorpal_index::records::Selected::Ambiguous(candidates) => format!(
+            "ambiguous: '{}' matches {} definitions — refine with path/kind/id, or all: true\n",
+            target.name,
+            candidates.len()
+          ),
+          vorpal_index::records::Selected::Hits(hits) if hits.is_empty() => format!(
+            "no test reaches '{}' within {depth} calls (tests that run it in another process, \
+             over a network, or through dynamic dispatch are not seen)\n",
+            target.name
+          ),
+          vorpal_index::records::Selected::Hits(hits) => hits
+            .iter()
+            .map(|r| {
+              let through = if r.through.is_empty() { String::new() } else { format!(" through {}", r.through.join(" → ")) };
+              format!("<-tests- {} {} ({} call{}{through}, {})\n", r.node.name, r.node.path, r.depth, if r.depth == 1 { "" } else { "s" }, r.grade)
+            })
+            .collect(),
+        };
+        let data = selected_data(selected, args)?;
+        Ok((text, data))
+      }
       "observed" => {
         // Runtime-observed calls (ADOPTION #26): rows from ingested traces, each flagged
         // with whether the static graph already carries the edge — `false` is dynamic
@@ -3526,7 +3565,7 @@ const ALL_TOOL_NAMES: &[&str] = &[
 /// max_depth: 1` detour for the most basic outbound question.
 const GRAPH_RELATIONS: &[&str] = &[
   "callers", "callees", "references", "importers", "implementors", "type_users", "similar",
-  "observed",
+  "observed", "tests",
 ];
 
 /// The tool declarations `tools/list` returns for `profile`: filtered by the one membership
@@ -3661,7 +3700,7 @@ pub(crate) fn tool_declarations(profile: Profile) -> Vec<Value> {
     ),
     tool(
       "graph",
-      "Direct neighbours over one relation, nearest file first: the COMPLETE resolved set at the stated grade; rows outside `within` are counted, not listed. callers/callees rows carry the call-site line.",
+      "Neighbours by relation, nearest file first: the COMPLETE resolved set at the stated grade; rows outside `within` are counted. callers/callees carry the call-site line; tests: via callers.",
       with(&with(&sel, within.clone()), json!({"relation": {"type": "string", "enum": GRAPH_RELATIONS}, "mentions": {"type": "boolean"}})),
       &["relation", "name"],
     ),

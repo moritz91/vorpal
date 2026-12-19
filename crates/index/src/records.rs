@@ -3301,3 +3301,47 @@ mod dead_bench {
     println!("record build for survivors: {:?} ({built})", t.elapsed());
   }
 }
+
+/// One test of a definition ([`crate::tests_for`]): the test, how many calls lie between, and
+/// the definitions it goes through (test side first).
+#[derive(Serialize, Debug)]
+pub struct TestRecord {
+  #[serde(flatten)]
+  pub node: NodeRecord,
+  /// Calls from the test to the definition (1 = the test calls it).
+  pub depth: u8,
+  /// Names of the definitions between the test and the target, test side first.
+  pub through: Vec<String>,
+  /// The weakest edge grade on the path.
+  pub grade: String,
+}
+
+/// The tests within `max_depth` calls of `target`, nearest first (see [`crate::tests_for`]).
+pub fn tests_records(kg: &Kg, target: &GraphTarget, max_depth: u8, limit: usize) -> Result<Selected<TestRecord>, String> {
+  let matches = resolve_target(kg, target).map_err(|err| err.to_string())?;
+  if matches.is_empty() {
+    return Ok(Selected::NoMatch);
+  }
+  if matches.len() > 1 && !target.merge_all {
+    return Ok(Selected::Ambiguous(matches.iter().filter_map(|&id| node_record(kg, id)).collect()));
+  }
+  let mut seen = std::collections::HashSet::new();
+  let mut hits: Vec<crate::tests_for::TestHit> =
+    matches.iter().flat_map(|&id| crate::tests_for::tests_for(kg, id, max_depth, limit)).collect();
+  hits.sort_by_key(|hit| (hit.depth, hit.test));
+  Ok(Selected::Hits(
+    hits
+      .into_iter()
+      .filter(|hit| seen.insert(hit.test))
+      .take(limit)
+      .filter_map(|hit| {
+        Some(TestRecord {
+          node: node_record(kg, NodeId::new(hit.test))?,
+          depth: hit.depth,
+          through: hit.via.iter().filter_map(|&v| kg.node(NodeId::new(v)).map(|n| n.name.to_string())).collect(),
+          grade: crate::context::grade_label(hit.confidence).to_string(),
+        })
+      })
+      .collect(),
+  ))
+}
