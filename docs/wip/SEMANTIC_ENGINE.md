@@ -561,8 +561,8 @@ or reviewed by that session.
   | one semantic query end to end, p50 | 397 ms | — | **54 ms** |
   | one query's embedding | 74 ms (quiet machine) | — | **2.4 ms** |
 
-  The machine was doing other work during these runs (load 3 to 34), which costs the CPU
-  arms more; a quiet-machine run is part of milestone 8.
+  The machine was doing other work during these runs (load 3 to 34); the quiet-machine
+  run is below (2026-12-19).
 - **Queries on the device are opt-in: `VORPAL_QUERY_ENCODER=device`**, for a long-lived
   server. The default stays the fixed-order CPU forward: the same bits on every machine, and
   no 0.6 s device open or 0.5 GB of device memory for a one-shot command.
@@ -636,5 +636,30 @@ or reviewed by that session.
 - **Appends no longer read the store again (found on the way):** every batch of 256 re-read and
   checked all segments under the lock, 0.25 s per batch at 84 000 rows and growing with the
   store; a writer now reads only what others added since its last look: 0.5 ms at any size.
-- **Open:** timings on a quiet
-  machine, and a macOS run (GitHub had no free runner on every attempt since 2026-12-16).
+- **Quiet-machine timings (2026-12-19, milestone 8).** Load 1.3 at the start, no agents
+  running, Vorpal main 1c77624a plus the head cap below; same RTX 3080, same Loom revision
+  c0423561 (3,860 definitions, 686 k tokens after the cap):
+
+  | | CPU (AVX2) | whole forward on CUDA |
+  |---|---|---|
+  | fill Loom | 261 s | **11.8 s** |
+  | fill this repository, 25,530 definitions, 3.9 M tokens | — | **62.8 s** |
+  | one semantic query end to end, p50 / p90 | 349 / 387 ms | **44 / 63 ms** (query on the device) |
+
+  The CPU fill, with no other work on the machine, is no faster than under load (246 s on
+  2026-12-17 for fewer texts): it is compute-bound on all cores either way. A query
+  embedded on the CPU accounts for about 300 ms of the 349: the ranking channels take
+  15 ms once the query is embedded on the device.
+- **Over-long heads (fixed 2026-12-19).** The first quiet run showed Loom's GPU fill at
+  149 s for 11.5 s of device work. `SURFACE_TOKEN_CAP` (398 tokens) cut only the doc and
+  code text after a definition's head; a definition that is one line of minified or
+  generated code is all head (its signature is the line), and stayed up to the model's
+  2,048 tokens. The CUDA forward takes sequences of up to 1,024 tokens, so a batch of 256
+  holding one such surface ran wholly on the CPU: 14 definitions of 3,860 (bundled
+  Markdown and highlighting libraries, a base64 wasm blob) sent 6 of 15 batches there. The
+  head is now cut to the cap as well. On Loom's 111 questions the final ranking is
+  unchanged to three digits; the dense channel's recall over the whole list rose from
+  0.766 to 0.775. Sidecars filled before keep those few rows until their definitions change.
+- **macOS (2026-12-19):** the whole workspace passes on macOS 15 (`.github/workflows/macos.yml`,
+  manual), with the tests' temp directory on a physical path (macOS's `/var` is a symlink, and
+  C++ macro recovery refuses redirected source roots).
