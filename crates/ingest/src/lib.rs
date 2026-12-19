@@ -27,6 +27,7 @@ mod tree_cache;
 mod walk_reuse;
 mod manifest;
 mod outline_extractor;
+mod packages;
 pub mod refspec_config;
 mod pack;
 mod pipeline;

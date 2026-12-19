@@ -194,3 +194,39 @@ fn a_module_calls_no_other_file_by_a_name_it_does_not_import() {
   // A script (no import, require or export) shares one scope with the page's other scripts.
   assert!(got.iter().any(|c| c.0 == "script.js" && c.1 == "helper" && c.2 == "util.js"), "{got:#?}");
 }
+
+#[test]
+fn a_package_of_the_tree_imported_by_its_name_binds_to_its_source() {
+  let got = calls("packages", &[
+    // exports with conditions: the first target that is a file here (built output is not).
+    ("packages/zed/package.json", r#"{"name": "zed", "exports": {".": {"@zed/source": "./src/index.ts", "import": "./dist/index.js"}, "./v4": {"@zed/source": "./src/v4/index.ts", "import": "./dist/v4.js"}}}"#),
+    ("packages/zed/src/index.ts", "export function top(): void {}\n"),
+    ("packages/zed/src/v4/index.ts", "export function string(): void {}\nexport function object(): void {}\n"),
+    // types-only exports: the declaration stands for the implementation beside it.
+    ("pre/package.json", r#"{"name": "pre", "source": "src/index.js", "exports": {".": {"types": "./src/index.d.ts", "default": "./dist/pre.mjs"}}}"#),
+    ("pre/src/index.js", "export function render() {}\n"),
+    ("pre/src/index.d.ts", "export declare function render(): void;\n"),
+    // no exports: the package's own files, by path.
+    ("plain/package.json", r#"{"name": "@scope/plain", "main": "lib/main.js"}"#),
+    ("plain/lib/util.js", "export function helper() {}\n"),
+    // two manifests claim one name: which one is meant is not provable.
+    ("a/package.json", r#"{"name": "twice", "main": "index.js"}"#),
+    ("a/index.js", "export function dup() {}\n"),
+    ("b/package.json", r#"{"name": "twice", "main": "index.js"}"#),
+    ("b/index.js", "export function dup() {}\n"),
+    ("test/use.test.ts", "import * as z from 'zed/v4';\nimport { top } from 'zed';\nimport { render } from 'pre';\nimport { helper } from '@scope/plain/lib/util';\nimport { dup } from 'twice';\nimport { other } from 'lodash';\nexport function run(): void { z.string(); z.object(); top(); render(); helper(); dup(); other(); }\n"),
+  ]);
+  let from_test: Vec<_> = got.iter().filter(|r| r.0 == "test/use.test.ts").cloned().collect();
+  for want in [
+    bound("test/use.test.ts", "string", "packages/zed/src/v4/index.ts"),
+    bound("test/use.test.ts", "object", "packages/zed/src/v4/index.ts"),
+    bound("test/use.test.ts", "top", "packages/zed/src/index.ts"),
+    bound("test/use.test.ts", "render", "pre/src/index.js"),
+    bound("test/use.test.ts", "helper", "plain/lib/util.js"),
+  ] {
+    assert!(from_test.contains(&want), "missing {want:?} in {from_test:?}");
+  }
+  // A name two manifests claim stays what an outside package is: at most a guess.
+  assert!(from_test.iter().all(|r| r.1 != "dup" || r.3 != "import-bound"), "{from_test:?}");
+  assert!(from_test.iter().all(|r| r.1 != "other"), "{from_test:?}");
+}

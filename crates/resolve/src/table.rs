@@ -92,6 +92,11 @@ pub struct SymbolTable<'i> {
   /// `(file, local name)` for every name a JavaScript or TypeScript import binds, whether or
   /// not it resolved (`import { render } from 'preact'`).
   js_imported: FxHashSet<(NameId<'i>, NameId<'i>)>,
+  /// Package name → its entry points `(subpath, target path)` in priority order, from the
+  /// tree's `package.json` files (`crate::PACKAGE_FACT` references); targets are joined onto
+  /// the manifest's directory. A package named twice keeps no entry: which one an import
+  /// means is not provable.
+  packages: FxHashMap<String, Vec<(String, String)>>,
   /// Basename → every indexed file carrying it, as `(full path text, node)`, sorted by
   /// path at finalize — the candidate pool for root-relative import suffix matching
   /// ([`SymbolTable::file_by_suffix`]).
@@ -246,6 +251,15 @@ impl<'i> SymbolTable<'i> {
   }
 
   /// Install the JavaScript module facts (see the fields' docs).
+  pub(crate) fn set_packages(&mut self, packages: FxHashMap<String, Vec<(String, String)>>) {
+    self.packages = packages;
+  }
+
+  /// The entry points of the tree's package called `name`, in priority order.
+  pub(crate) fn package_entries(&self, name: &str) -> Option<&[(String, String)]> {
+    self.packages.get(name).map(Vec::as_slice)
+  }
+
   pub(crate) fn set_js_modules(&mut self, modules: FxHashSet<NameId<'i>>, imported: FxHashSet<(NameId<'i>, NameId<'i>)>) {
     self.js_modules = modules;
     self.js_imported = imported;
@@ -340,7 +354,7 @@ impl<'i> SymbolTable<'i> {
     // alive set — accumulation across links would let historical edits sway rung 2.
     self.root_support.clear();
     for reference in imports {
-      if reference.kind != crate::reference::RefKind::Import {
+      if reference.kind != crate::reference::RefKind::Import || crate::resolver::is_package_fact(interner, reference) {
         continue;
       }
       let name = interner.text_of(reference.name);
