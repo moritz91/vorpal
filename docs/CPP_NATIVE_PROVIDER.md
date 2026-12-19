@@ -588,3 +588,12 @@ qualifier diagnostics / 13 bytes. Its active warning/no-op markers, exception
 prefixes, conditional catch and four reporter registrations are clean. Three
 genuine glTF text includes still require their shared translation context; they
 are not damaged authored files. Productive `.3` and Hades source are unchanged.
+
+## Running the tests on macOS
+
+The C++ macro-recovery tests build their sample projects in the system temp
+directory. On macOS that directory (`/var/folders/...`) is reached through the
+`/var -> /private/var` symlink, and recovery refuses source roots with redirected
+components, so those tests fail there by design. Run them with a physical temp
+directory, e.g. `TMPDIR="$(cd "$TMPDIR" && pwd -P)" cargo test --workspace`;
+`.github/workflows/macos.yml` does the same.

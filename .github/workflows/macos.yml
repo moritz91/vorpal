@@ -19,6 +19,11 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      # macOS's default temp dir (/var/folders/...) runs through the /var -> /private/var
+      # symlink, and C++ macro recovery rightly refuses source roots reached through a
+      # symlink. Point the tests at a physical temp directory instead.
+      - name: Physical temp directory
+        run: echo "TMPDIR=$(cd "$RUNNER_TEMP" && pwd -P)" >> "$GITHUB_ENV"
       - name: Native output projection controls
         run: python3 -m unittest discover -s scripts/tests -p 'test_cpp_macro_*.py'
       - uses: dtolnay/rust-toolchain@stable
