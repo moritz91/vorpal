@@ -103,3 +103,37 @@ fn named_definitions_have_their_source_first() {
   assert_eq!((least.items[0].node.name.as_str(), source(&least, "long_one")), ("long_one", None));
   let _ = fs::remove_dir_all(&base);
 }
+
+/// A JavaScript test is its file (its `it(...)` calls belong to the file): a pack lists the file
+/// as a test of what it reaches, at the line of its call toward it.
+#[test]
+fn a_javascript_test_file_is_a_test_item_at_its_calls_line() {
+  let base = std::env::temp_dir().join(format!("vorpal-context-js-tests-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&base);
+  let (src, out) = (base.join("src"), base.join("index"));
+  for (path, text) in [
+    ("lib/math.js", "function add(a, b) { return a + b; }\nfunction twice(x) { return add(x, x); }\nmodule.exports = { add, twice };\n"),
+    ("test/math.test.cjs", "const { add } = require('../lib/math');\n\nit('adds', () => {\n  if (add(1, 2) !== 3) throw new Error('sum');\n});\n"),
+    ("test/twice.test.cjs", "const { twice } = require('../lib/math');\nit('doubles', () => twice(2));\n"),
+  ] {
+    let file = src.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+  }
+  build_index(&src, &out).unwrap();
+  let kg = vorpal_kg::Kg::load(&vorpal_kg::resolve_index_dir(&out)).unwrap();
+  let add = (0..kg.node_count() as u64)
+    .map(vorpal_kg::NodeId::new)
+    .find(|&n| kg.node(n).is_some_and(|v| v.name == "add" && v.path.ends_with("math.js")))
+    .and_then(|n| vorpal_index::records::node_record(&kg, n))
+    .and_then(|r| r.external_id)
+    .unwrap();
+  let pack = context_pack_for(&out, &ContextFocus { definitions: vec![add], ..Default::default() }, 2000, &SearchFilter::default(), &SourcePin::default()).unwrap();
+  let tests: Vec<_> = pack.items.iter().filter(|item| item.role == "test").collect();
+  let direct = tests.iter().find(|item| item.node.path.ends_with("test/math.test.cjs")).unwrap_or_else(|| panic!("{:?}", pack.items));
+  assert_eq!(direct.lines, Some([4, 4]));
+  assert!(direct.source.as_deref().is_some_and(|s| s.contains("add(1, 2)")), "{:?}", direct.source);
+  let through = tests.iter().find(|item| item.node.path.ends_with("test/twice.test.cjs")).unwrap_or_else(|| panic!("{:?}", pack.items));
+  assert!(through.why.contains("through twice"), "{}", through.why);
+  let _ = fs::remove_dir_all(&base);
+}
