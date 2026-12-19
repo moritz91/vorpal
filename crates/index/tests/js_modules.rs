@@ -230,3 +230,19 @@ fn a_package_of_the_tree_imported_by_its_name_binds_to_its_source() {
   assert!(from_test.iter().all(|r| r.1 != "dup" || r.3 != "import-bound"), "{from_test:?}");
   assert!(from_test.iter().all(|r| r.1 != "other"), "{from_test:?}");
 }
+
+/// A constant or function exported under another name (`export { stringType as string }`), reached
+/// through `export *` chains and a namespace import, binds to the definition it renames.
+#[test]
+fn a_renamed_export_binds_through_star_exports_and_namespaces() {
+  let got = calls("renamed", &[
+    ("types.ts", "class ZodString { static create(): ZodString { return new ZodString(); } }\nconst stringType = ZodString.create;\nfunction numberFn(): void {}\nexport { stringType as string, numberFn as number };\n"),
+    ("external.ts", "export * from './errors.js';\nexport * from './types.js';\n"),
+    ("errors.ts", "export function setErrorMap(): void {}\n"),
+    ("index.ts", "import * as z from './external.js';\nexport * from './external.js';\nexport { z };\nexport default z;\n"),
+    ("tests/use.test.ts", "import * as z from '../index';\nexport function run(): void { z.string(); z.number(); }\n"),
+  ]);
+  for want in [bound("tests/use.test.ts", "stringType", "types.ts"), bound("tests/use.test.ts", "numberFn", "types.ts")] {
+    assert!(got.contains(&want), "missing {want:?} in {got:?}");
+  }
+}

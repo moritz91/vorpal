@@ -97,6 +97,9 @@ pub struct SymbolTable<'i> {
   /// the manifest's directory. A package named twice keeps no entry: which one an import
   /// means is not provable.
   packages: FxHashMap<String, Vec<(String, String)>>,
+  /// Rust crate name (as code spells it) → its root file, from the tree's `Cargo.toml` files
+  /// (`crate::CRATE_FACT` references). A name two manifests claim keeps no entry.
+  crates: FxHashMap<String, String>,
   /// Basename → every indexed file carrying it, as `(full path text, node)`, sorted by
   /// path at finalize — the candidate pool for root-relative import suffix matching
   /// ([`SymbolTable::file_by_suffix`]).
@@ -255,6 +258,15 @@ impl<'i> SymbolTable<'i> {
     self.packages = packages;
   }
 
+  pub(crate) fn set_crates(&mut self, crates: FxHashMap<String, String>) {
+    self.crates = crates;
+  }
+
+  /// The root file of the tree's Rust crate called `name`.
+  pub(crate) fn crate_root(&self, name: &str) -> Option<&str> {
+    self.crates.get(name).map(String::as_str)
+  }
+
   /// The entry points of the tree's package called `name`, in priority order.
   pub(crate) fn package_entries(&self, name: &str) -> Option<&[(String, String)]> {
     self.packages.get(name).map(Vec::as_slice)
@@ -354,7 +366,7 @@ impl<'i> SymbolTable<'i> {
     // alive set — accumulation across links would let historical edits sway rung 2.
     self.root_support.clear();
     for reference in imports {
-      if reference.kind != crate::reference::RefKind::Import || crate::resolver::is_package_fact(interner, reference) {
+      if reference.kind != crate::reference::RefKind::Import || crate::resolver::is_manifest_fact(interner, reference) {
         continue;
       }
       let name = interner.text_of(reference.name);

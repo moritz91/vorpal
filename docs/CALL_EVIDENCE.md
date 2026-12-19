@@ -206,3 +206,37 @@ Loom and the game project are unchanged (zod's specifiers already matched its fo
 lost, and no definition's id changed. Wrong in the sample: an HTML page whose separate
 `<script type="module">` blocks import the same name from two packages; a page's scripts are one
 module to Vorpal, so the last import of the name wins (Vite's `read()`, twice).
+
+## Rust: a crate's name and grouped `use` lists (2026-12-19)
+
+A call written with a crate's name (`vorpal_index::build_index(…)`, from another crate or from the
+crate's own integration tests) binds to what the crate's root file defines or re-exports under
+the name. Vorpal reads each `Cargo.toml`'s library crate: `[lib] name` or `[package] name` (a `-`
+read as `_`), and `[lib] path` or `src/lib.rs`. A name two manifests claim binds to neither. Not
+found in the root, the path's other readings apply as before.
+
+Grouped imports (`use a::{b, c::d, e as f, g::{h}}`) bound nothing before: the extractor took the
+group as one target. Each name now imports as if written alone, the path before it as its
+qualifier, an alias binding its local name. A name imported from a crate whose root re-exports it
+(`pub use store::load as load_store`) binds once the root's own re-export does.
+
+Measured on this repository against the commit before: calls written with a crate's name linked
+667 → 1,548 of 1,808; Rust call links 18,848 → 19,735 (833 sites newly linked, 53 gaining a
+second call on their line), none lost or moved; no definition's id changed. Loom's daemon gained
+9 links (`loom_vcs_mem::watch_copy(…)` and kin) and 2 moved to the function a grouped `use`
+names (`use super::{knowledge::{list, …}}`, guessed into another module's `list` before);
+vcs-lab is unchanged. Still unlinked: calls inside macro arguments (`assert_eq!(f(x), …)`: the
+grammar gives a macro's arguments as unparsed tokens), and enum variants used as constructors
+(`records::Selected::Hits(…)`).
+
+## Not indexed: tracked files a `.gitignore` pattern matches (2026-12-19)
+
+Vorpal skips every file a `.gitignore` pattern matches, also one git still tracks (git ignores
+only untracked files). That is rare, but it can hide a file links depend on: zod's
+`packages/zod/.gitignore` lists `**/package.json`, so its tracked manifest isn't read and the 1,353
+calls of its v3 tests and sources through `zod/v3` (`z.string()`) stay unlinked. Across Express,
+ESLint, Mocha, Preact, Svelte, Vite, zod, Loom, vcs-lab and this repository, four tracked files
+match a pattern (zod's manifest, Mocha's `bin/mocha.js`, two Vite fixtures under a committed
+`node_modules`). Indexing them would mean asking git which files are tracked on every build and
+in every watcher, and trees that are not git repositories (Loom's agent copies) would differ; it
+is left as is.

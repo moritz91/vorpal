@@ -1713,6 +1713,8 @@ impl OutlineExtractor {
       .collect();
     if crate::packages::is_package_manifest(path) {
       refs.extend(crate::packages::package_refs(source));
+    } else if crate::packages::is_cargo_manifest(path) {
+      refs.extend(crate::packages::crate_refs(source));
     }
 
     Some(finish(product::ExtractedParts {

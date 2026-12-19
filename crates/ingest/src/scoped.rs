@@ -108,7 +108,7 @@ pub fn views_defs_stable_reject(
     view
       .refs
       .iter()
-      .filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT)))
+      .filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT) || q == vorpal_resolve::CRATE_FACT))
       .map(|r| (r.name.to_string(), r.qualifier.map(str::to_string), r.alias.map(str::to_string)))
       .collect()
   };
@@ -783,14 +783,16 @@ fn resolve_session(
   let manifests: Vec<(u64, String, Vec<u8>)> = universe
     .all_file_entries()
     .into_iter()
-    .filter(|(_, path)| crate::packages::is_package_manifest(path) && !session_paths.contains(path.as_str()))
+    .filter(|(_, path)| {
+      (crate::packages::is_package_manifest(path) || crate::packages::is_cargo_manifest(path)) && !session_paths.contains(path.as_str())
+    })
     .filter_map(|(id, path)| products.product(&path).map(|bytes| (id, path, bytes)))
     .collect();
   for (id, path, bytes) in &manifests {
     let view = decode_product_view(bytes)
       .map_err(|err| io::Error::other(format!("scoped: product decode ({path}): {err}")))?;
     let path_id = interner.intern(path);
-    for r in view.refs.iter().filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT))) {
+    for r in view.refs.iter().filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT) || q == vorpal_resolve::CRATE_FACT)) {
       qualified.push(reference_from_view(interner, NodeId::new(*id), path_id, r));
     }
   }
