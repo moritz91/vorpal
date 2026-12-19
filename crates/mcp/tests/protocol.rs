@@ -1524,3 +1524,31 @@ fn roots_decode_escaped_native_paths_without_admitting_prefix_siblings() {
   drop(server);
   let _ = fs::remove_dir_all(src.parent().unwrap());
 }
+
+/// `graph` relation `tests`: the tests that reach a symbol through its callers, nearest first.
+#[test]
+fn graph_tests_relation_names_the_tests_that_reach_a_symbol() {
+  let (src, idx) = temp_tree("graph-tests");
+  fs::create_dir_all(src.join("tests")).unwrap();
+  fs::write(src.join("tests/it.rs"), "use a::caller;\n\n#[test]\nfn reaches_target() {\n    caller();\n}\n").unwrap();
+  vorpal_index::build_index(&src, &idx).unwrap();
+  let mut server = Server::new(idx);
+  let response = request(&mut server, 1, "tools/call", json!({
+    "name": "graph", "arguments": {"name": "target", "relation": "tests"}
+  }));
+  let result = &response["result"];
+  assert_eq!(result["isError"], false, "{response}");
+  let records = result["structuredContent"]["records"].as_array().unwrap();
+  assert_eq!(records.len(), 1, "{records:?}");
+  assert_eq!(records[0]["depth"], 2);
+  assert_eq!(records[0]["through"], json!(["caller"]));
+  let (text, _) = call_tool(&mut server, 4, "graph", json!({"name": "target", "relation": "tests", "format": "text"}));
+  assert!(text.contains("<-tests- reaches_target") && text.contains("2 calls through caller"), "{text}");
+  // One call deep, there is none.
+  let (text, error) = call_tool(&mut server, 2, "graph", json!({"name": "target", "relation": "tests", "max_depth": 1, "format": "text"}));
+  assert!(!error && text.contains("no test reaches 'target' within 1 calls"), "{text}");
+  let (text, error) = call_tool(&mut server, 3, "graph", json!({"name": "target", "relation": "test"}));
+  assert!(error && text.contains("tests"), "{text}");
+  drop(server);
+  let _ = fs::remove_dir_all(src.parent().unwrap());
+}
