@@ -227,7 +227,8 @@ pub(crate) fn active_coverage_rule() -> CoverageRule {
 /// [`BATCH_SEQUENCES`], so a batch of capped surfaces can never exceed a matrix
 /// the path was measured on (memory law: the SwiGLU buffers are
 /// `tokens × inner × 4 B × 2`). The encoder's own `max_trained_positions`
-/// (2048) is the hard clamp above this. Truncations are counted per build.
+/// (2048) is the hard clamp above this. A head (name, signature, path, doc) over the cap
+/// is cut too: one line of minified code is all signature. Truncations are counted per build.
 pub(crate) const SURFACE_TOKEN_CAP: usize = 101_959 / BATCH_SEQUENCES;
 
 /// The comment syntax a file's extension implies — the family whose line
@@ -442,7 +443,7 @@ impl SurfaceBuilder {
       Some(extra) if !extra.is_empty() => self.fit(encoder, head, extra),
       _ => {
         self.fallbacks += 1;
-        head
+        self.fit_head(encoder, head)
       }
     }
   }
@@ -470,8 +471,37 @@ impl SurfaceBuilder {
       surface = if extra.is_empty() { head.clone() } else { format!("{head} {extra}") };
       tokens = encoder.sequence_len(&surface);
     }
+    if tokens > SURFACE_TOKEN_CAP {
+      // The head alone is over the cap: one line of minified code, whose signature is
+      // the whole line. Cut it too, or one such definition sends its whole batch past
+      // the matrix the path was measured on (and past the CUDA rung's longest sequence).
+      self.truncations -= 1;
+      return self.fit_head(encoder, head);
+    }
     surface
   }
+
+  /// `head` cut at a char boundary so it fits [`SURFACE_TOKEN_CAP`] (counted as a truncation).
+  fn fit_head(&mut self, encoder: &CodeEncoder, head: String) -> String {
+    if encoder.sequence_len(&head) <= SURFACE_TOKEN_CAP {
+      return head;
+    }
+    self.truncations += 1;
+    cut_to_tokens(head, SURFACE_TOKEN_CAP, |text| encoder.sequence_len(text))
+  }
+}
+
+/// `text` cut at a char boundary until `tokens(text) <= cap`: each pass scales it by the
+/// measured tokens-over-cap ratio, so it converges in a few passes.
+fn cut_to_tokens(mut text: String, cap: usize, tokens: impl Fn(&str) -> usize) -> String {
+  let mut count = tokens(&text);
+  while count > cap && !text.is_empty() {
+    let keep = (text.len() * cap / count).min(text.len().saturating_sub(1));
+    let boundary = text.char_indices().map(|(at, _)| at).take_while(|&at| at <= keep).last().unwrap_or(0);
+    text.truncate(boundary);
+    count = tokens(&text);
+  }
+  text
 }
 
 /// The provenance record beside the sidecar — also the fill's CHECKPOINT: `coverage`
@@ -1264,6 +1294,17 @@ mod record_tests {
 #[cfg(test)]
 mod surface_tests {
   use super::{body_head, leading_comment};
+
+  #[test]
+  fn an_over_long_head_is_cut_at_a_char_boundary_to_the_cap() {
+    // One line of minified code: its signature is the whole line.
+    let head = "λ=function(e){".repeat(400);
+    let words = |text: &str| text.chars().count().div_ceil(3);
+    let cut = super::cut_to_tokens(head.clone(), 398, words);
+    assert!(words(&cut) <= 398 && words(&cut) > 300, "{}", words(&cut));
+    assert!(head.starts_with(&cut));
+    assert_eq!(super::cut_to_tokens("short".to_string(), 398, words), "short");
+  }
 
   #[test]
   fn rust_doc_comment_block_is_collected_over_attributes() {
