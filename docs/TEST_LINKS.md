@@ -48,8 +48,9 @@ changed alongside isn't necessarily a test of each of them.
 - **Tests that reach code in another process:** over HTTP, by starting a binary or script, or
   in a browser.
 - **Calls Vorpal does not link:** methods on a value of unknown type, dynamic dispatch, and calls
-  inside Rust macro arguments (`assert_eq!(f(x), …)`). Rust calls written with the crate's name
-  (`demo::mid()`) are linked since 2026-12-19 (CALL_EVIDENCE.md); the measurement above predates it.
+  inside user macros' arguments. Rust calls written with the crate's name (`demo::mid()`) and calls
+  inside expression macros (`assert_eq!(f(x), …)`) are linked since 2026-12-19 (CALL_EVIDENCE.md):
+  measured again then, the Rust row at 3 calls is 57% at 0.88 precision.
 - **JavaScript tests that import their own package by its name** were a gap until the package
   map (CALL_EVIDENCE.md, "A package's own name", 2026-12-19); the measurement above predates it.
 - **Long pipelines:** a test that runs a whole build reaches most of a crate, but only the first

@@ -225,9 +225,26 @@ Measured on this repository against the commit before: calls written with a crat
 second call on their line), none lost or moved; no definition's id changed. Loom's daemon gained
 9 links (`loom_vcs_mem::watch_copy(…)` and kin) and 2 moved to the function a grouped `use`
 names (`use super::{knowledge::{list, …}}`, guessed into another module's `list` before);
-vcs-lab is unchanged. Still unlinked: calls inside macro arguments (`assert_eq!(f(x), …)`: the
-grammar gives a macro's arguments as unparsed tokens), and enum variants used as constructors
+vcs-lab is unchanged. Still unlinked: enum variants used as constructors
 (`records::Selected::Hits(…)`).
+
+## Rust: calls inside expression macros (2026-12-19)
+
+The grammar gives a macro's arguments as unparsed tokens, so `assert_eq!(test_counts(&lines), 2)`
+called nothing as far as the graph knew, and a test whose calls all sit in assertions reached
+none of the code it tests. The arguments of the standard macros whose arguments are expressions
+(`assert!`, `assert_eq!`, `assert_ne!`, their `debug_` forms, `format!`, `print!`, `println!`,
+`eprint!`, `eprintln!`, `write!`, `writeln!`, `panic!`, `dbg!`, `vec!`, `todo!`, `unimplemented!`,
+`unreachable!`) are now parsed again as expressions, nested ones included, and their calls bind
+like any other, at their places in the file. User macros (`macro_rules!`) and `matches!`'s pattern
+stay unparsed: their arguments needn't be expressions.
+
+Measured against the commit before: Rust call links in this repository 19,735 → 22,536, vcs-lab
+10,975 → 14,222, Loom's daemon 3,982 → 4,986; none lost or moved, no definition's id changed. A
+sample of new links was right, method calls typed through their receivers included
+(`repo.managed_remove(…)` inside `assert_eq!`). On the coverage yardstick of TEST_LINKS.md (this
+repository's integration tests, which mostly call the code outside assertions) a right test is
+named within 3 calls for 57% of the functions tests execute, 54% before.
 
 ## Not indexed: tracked files a `.gitignore` pattern matches (2026-12-19)
 
