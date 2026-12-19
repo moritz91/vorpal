@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 6;
+pub const RESOLUTION_RULES_VERSION: u64 = 7;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -374,6 +374,11 @@ impl Resolver {
       return Resolution { target: None, edge, confidence: Confidence::NONE,
         candidates: 0, reason: ResolveReason::None, alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0) };
     }
+    // A package's entry point (a `package.json` fact) is data for the package map, no import.
+    if reference.kind == RefKind::Import && is_package_fact(interner, reference) {
+      return Resolution { target: None, edge, confidence: Confidence::NONE,
+        candidates: 0, reason: ResolveReason::None, alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0) };
+    }
     if reference.kind == RefKind::Import {
       if let Some((target, _)) = resolve_import_path(interner, table, reference, path_buf) {
         return Resolution {
@@ -389,7 +394,7 @@ impl Resolver {
     // A name imported from a JavaScript or TypeScript module (`import { f } from './m'`, and
     // `export { f } from './m'`): what that one file gives under the name, nothing else.
     if reference.kind == RefKind::Import
-      && reference.qualifier.is_some_and(|q| is_module_spec(interner.text_of(q)))
+      && reference.qualifier.is_some_and(|q| is_module_spec(table, interner.text_of(q)))
     {
       let target = imported_module(interner, table, reference, path_buf).and_then(|file| table.exported_from(reference.name, file));
       return Resolution {
@@ -957,14 +962,22 @@ fn resolve_import_path<'i>(
   reference: &Reference<'i>,
   buf: &mut String,
 ) -> Option<(NodeId, NameId<'i>)> {
+  if is_package_fact(interner, reference) {
+    return None;
+  }
   let name = interner.text_of(reference.name);
+  let from_path = interner.text_of(reference.from_path);
+  if crate::Family::of_path(from_path) == crate::Family::of_path("a.js")
+    && let Some(found) = package_module(interner, table, name, buf)
+  {
+    return Some(found);
+  }
   if !name.contains(['/', '.']) {
     return None;
   }
   if let Some(id) = table.file(interner, name) {
     return Some((id, reference.name));
   }
-  let from_path = interner.text_of(reference.from_path);
   join_normalize_into(parent_dir(from_path), name, buf);
   if let Some(id) = table.file(interner, buf) {
     return Some((id, interner.intern(buf)));
@@ -1010,21 +1023,74 @@ fn module_file<'i>(interner: &'i Interner, table: &SymbolTable<'i>, dir: &str, s
 /// module's own exports (`export { f as g }`, `export default f`).
 pub const OWN_MODULE: &str = "#self";
 
-/// Whether `qualifier` names a module file this tree can prove: a relative specifier, or the
-/// referring file itself.
-fn is_module_spec(qualifier: &str) -> bool {
-  qualifier.starts_with('.') || qualifier == OWN_MODULE
+/// The qualifier prefix of a package fact: an import reference from a `package.json` naming one
+/// entry point of the package (`name` the package, qualifier this prefix + the subpath, `alias`
+/// the target as written). Facts feed the package map and resolve to nothing themselves.
+pub const PACKAGE_FACT: &str = "#package:";
+
+/// Whether `reference` is a package fact ([`PACKAGE_FACT`]).
+pub(crate) fn is_package_fact(interner: &Interner, reference: &Reference<'_>) -> bool {
+  reference.qualifier.is_some_and(|q| interner.text_of(q).starts_with(PACKAGE_FACT))
+}
+
+/// `(package name, subpath)` of a bare module specifier: `zod/v4` → (`zod`, `./v4`),
+/// `@scope/pkg` → (`@scope/pkg`, `.`). `None` for relative, absolute and `node:` specifiers.
+fn split_package_spec(spec: &str) -> Option<(&str, String)> {
+  if spec.is_empty() || spec.starts_with(['.', '/', '#']) || spec.contains(':') {
+    return None;
+  }
+  let cut = if spec.starts_with('@') { spec.match_indices('/').nth(1).map(|(i, _)| i) } else { spec.find('/') };
+  Some(match cut {
+    Some(i) => (&spec[..i], format!(".{}", &spec[i..])),
+    None => (spec, ".".to_string()),
+  })
+}
+
+/// The module file a bare specifier names when it is a package of this tree: the first of the
+/// package's entry points for the subpath (exact, then `*` patterns) that is a file here. A
+/// declaration file (`.d.ts`) stands for the implementation beside it when there is one.
+fn package_module<'i>(interner: &'i Interner, table: &SymbolTable<'i>, spec: &str, buf: &mut String) -> Option<(NodeId, NameId<'i>)> {
+  let (name, subpath) = split_package_spec(spec)?;
+  let entries = table.package_entries(name)?;
+  let exact = entries.iter().filter(|(sub, _)| *sub == subpath).map(|(_, target)| target.clone());
+  let patterns = entries.iter().filter_map(|(sub, target)| {
+    let (head, tail) = sub.split_once('*')?;
+    let middle = subpath.strip_prefix(head)?.strip_suffix(tail)?;
+    Some(target.replacen('*', middle, 1))
+  });
+  for target in exact.chain(patterns) {
+    let declaration = [".d.ts", ".d.mts", ".d.cts"].iter().find_map(|ext| target.strip_suffix(ext));
+    let found = match declaration {
+      Some(stem) => module_file(interner, table, "", stem, buf),
+      None => module_file(interner, table, "", &target, buf),
+    };
+    if let Some((node, path)) = found {
+      if !interner.text_of(path).ends_with(".d.ts") {
+        return Some((node, path));
+      }
+    }
+  }
+  None
+}
+
+/// Whether `qualifier` names a module file this tree can prove: a relative specifier, the
+/// referring file itself, or a package of this tree.
+fn is_module_spec(table: &SymbolTable<'_>, qualifier: &str) -> bool {
+  qualifier.starts_with('.')
+    || qualifier == OWN_MODULE
+    || split_package_spec(qualifier).is_some_and(|(name, _)| table.package_entries(name).is_some())
 }
 
 /// The module file a JavaScript or TypeScript import's specifier (its qualifier) names, when
-/// it is relative (`'./util'`). Package names and aliases are outside what this tree proves.
+/// it is relative (`'./util'`) or a package of this tree (`'zod/v4'`). Other package names and
+/// aliases are outside what this tree proves.
 fn imported_module<'i>(interner: &'i Interner, table: &SymbolTable<'i>, reference: &Reference<'i>, buf: &mut String) -> Option<NameId<'i>> {
   let spec = interner.text_of(reference.qualifier?);
   if spec == OWN_MODULE {
     return Some(reference.from_path);
   }
   if !spec.starts_with('.') {
-    return None;
+    return package_module(interner, table, spec, buf).map(|(_, path)| path);
   }
   module_file(interner, table, parent_dir(interner.text_of(reference.from_path)), spec, buf).map(|(_, path)| path)
 }
@@ -1205,6 +1271,27 @@ fn pick<'i>(
 ///
 /// Call between [`SymbolTable::finalize`] and the main resolution pass; returns the number of
 /// bindings installed.
+/// Package name → entry points `(subpath, target path)` in the facts' order, from the package
+/// facts among `imports` ([`PACKAGE_FACT`]). A name two manifests claim is left out.
+fn package_map(interner: &Interner, imports: &[Reference<'_>]) -> rustc_hash::FxHashMap<String, Vec<(String, String)>> {
+  let mut map: rustc_hash::FxHashMap<String, (NameId<'_>, Vec<(String, String)>)> = rustc_hash::FxHashMap::default();
+  let mut claimed_twice = rustc_hash::FxHashSet::default();
+  let mut buf = String::new();
+  for reference in imports.iter().filter(|r| r.kind == RefKind::Import && is_package_fact(interner, r)) {
+    let (Some(qualifier), Some(target)) = (reference.qualifier, reference.alias) else { continue };
+    let name = interner.text_of(reference.name).to_string();
+    let subpath = interner.text_of(qualifier)[PACKAGE_FACT.len()..].to_string();
+    join_normalize_into(parent_dir(interner.text_of(reference.from_path)), interner.text_of(target), &mut buf);
+    let entry = map.entry(name.clone()).or_insert_with(|| (reference.from_path, Vec::new()));
+    if entry.0 != reference.from_path {
+      claimed_twice.insert(name);
+      continue;
+    }
+    entry.1.push((subpath, buf.clone()));
+  }
+  map.into_iter().filter(|(name, _)| !claimed_twice.contains(name)).map(|(name, (_, entries))| (name, entries)).collect()
+}
+
 pub fn seed_import_bindings<'i>(
   interner: &'i Interner,
   table: &mut SymbolTable<'i>,
@@ -1216,6 +1303,8 @@ pub fn seed_import_bindings<'i>(
   // results in original import order, so duplicate keys keep exactly the serial
   // last-write-wins outcome.
   use rayon::prelude::*;
+  // The tree's packages first: an import of one by name binds like a relative one.
+  table.set_packages(package_map(interner, qualified_imports));
   let table_ref: &SymbolTable<'i> = table;
   let threads = rayon::current_num_threads().max(1);
   let chunk_size = qualified_imports.len().div_ceil(threads * 2).max(1);
@@ -1293,7 +1382,7 @@ pub fn seed_import_bindings<'i>(
   // a few rounds follow chains of them.
   let named: Vec<(NameId<'i>, NameId<'i>, NameId<'i>, NameId<'i>)> = qualified_imports
     .iter()
-    .filter(|r| r.qualifier.is_some_and(|q| is_module_spec(interner.text_of(q))))
+    .filter(|r| r.qualifier.is_some_and(|q| is_module_spec(table, interner.text_of(q))))
     .filter_map(|r| Some((r.from_path, r.alias.unwrap_or(r.name), imported_module(interner, table, r, &mut buf)?, r.name)))
     .collect();
   for _ in 0..8 {

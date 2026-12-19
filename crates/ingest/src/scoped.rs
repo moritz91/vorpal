@@ -103,6 +103,18 @@ pub fn views_defs_stable_reject(
   if old.returns != new.returns {
     return Some("returns");
   }
+  // A manifest's entry points shape every importing file's links, not its own.
+  let facts = |view: &ProductView<'_>| -> Vec<(String, Option<String>, Option<String>)> {
+    view
+      .refs
+      .iter()
+      .filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT)))
+      .map(|r| (r.name.to_string(), r.qualifier.map(str::to_string), r.alias.map(str::to_string)))
+      .collect()
+  };
+  if facts(old) != facts(new) {
+    return Some("package entry points");
+  }
   None
 }
 
@@ -759,12 +771,29 @@ fn resolve_session(
   // import): the seed's own reason filter decides what binds — a narrower
   // pre-filter here made composes miss bindings the scratch build seeded
   // (battery-caught: ImportBound rows composing as VisibleExport).
-  let qualified: Vec<Reference<'_>> = collected
+  let mut qualified: Vec<Reference<'_>> = collected
     .iter()
     .flat_map(|c| c.references.iter())
     .filter(|r| r.kind == RefKind::Import)
     .copied()
     .collect();
+  // The package map is the whole tree's: the entry points of the manifests outside the
+  // session come from the prior generation's products, as a scratch build reads them.
+  let session_paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+  let manifests: Vec<(u64, String, Vec<u8>)> = universe
+    .all_file_entries()
+    .into_iter()
+    .filter(|(_, path)| crate::packages::is_package_manifest(path) && !session_paths.contains(path.as_str()))
+    .filter_map(|(id, path)| products.product(&path).map(|bytes| (id, path, bytes)))
+    .collect();
+  for (id, path, bytes) in &manifests {
+    let view = decode_product_view(bytes)
+      .map_err(|err| io::Error::other(format!("scoped: product decode ({path}): {err}")))?;
+    let path_id = interner.intern(path);
+    for r in view.refs.iter().filter(|r| r.qualifier.is_some_and(|q| q.starts_with(vorpal_resolve::PACKAGE_FACT))) {
+      qualified.push(reference_from_view(interner, NodeId::new(*id), path_id, r));
+    }
+  }
   seed_import_bindings(interner, &mut table, &qualified, resolver);
 
   // --- the reach oracle, replayed (never rebuilt): scratch builds resolve with the

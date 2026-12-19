@@ -1683,7 +1683,7 @@ impl OutlineExtractor {
       !hidden_cpp_type(scope, &r.name)
         && !r.qualifier.as_deref().is_some_and(|qualifier| hidden_cpp_type(scope, qualifier))
     });
-    let refs: Vec<product::RefParts<'_>> = raw
+    let mut refs: Vec<product::RefParts<'_>> = raw
       .into_iter()
       .map(|r| {
         let receiver_typing = r
@@ -1711,6 +1711,9 @@ impl OutlineExtractor {
         }
       })
       .collect();
+    if crate::packages::is_package_manifest(path) {
+      refs.extend(crate::packages::package_refs(source));
+    }
 
     Some(finish(product::ExtractedParts {
       source_xxh3: xxhash_rust::xxh3::xxh3_64(source.as_bytes()),

@@ -177,3 +177,32 @@ values are functions of the filling file, and reached by one alias; but that nee
 per-file facts and a join across files. Counted on the projects above, the pattern mattered
 in only one of them (about 660 calls), so it is not planned: following it would serve one
 project's conventions rather than JavaScript's.
+
+## A package's own name (2026-12-19)
+
+A project's tests and examples often import the project by its published name, not by a path:
+`import { render } from 'preact'`, `import { tick } from 'svelte'`. Vorpal reads the tree's
+`package.json` files (not those under `node_modules`) and binds such an import like a relative
+one, to the package's source:
+
+- the subpath (`'preact/compat'` → `./compat`) is looked up in `exports`, exact entries first,
+  then `*` patterns; an entry's targets are tried in the order written, conditions included;
+- for `.`, the `source`, `module`, `main` and `types` fields follow;
+- without `exports`, a subpath names the package's own files (`'@scope/pkg/lib/util'`);
+- the first target that is a file of the tree wins; built output (`dist/`) usually isn't, so
+  the source the project's bundler or test runner aliases to is what remains; a declaration
+  (`.d.ts`) stands for the implementation beside it.
+
+A name two manifests claim binds to neither: which one an import means is not provable, and the
+import is treated as an outside package's, as before. A change to a `package.json`'s entry
+points relinks every file (the manifest's facts are part of its extraction).
+
+Measured on the same projects, against the commit before: Svelte gained 647 call links and moved
+4,431 (mostly from a declaration in a `.d.ts` file to the implementation: `tick()` from
+`transition/public.d.ts` to `internal/client/runtime.js`), Preact gained 25 and moved 2,144
+(1,428 of them tests' `render()` from `preact`, guessed into `compat/src/render.js` before, now
+`src/render.js`), ESLint gained 55 and moved 8, Vite gained 10 and moved 12; zod, Express, Mocha,
+Loom and the game project are unchanged (zod's specifiers already matched its folders); none was
+lost, and no definition's id changed. Wrong in the sample: an HTML page whose separate
+`<script type="module">` blocks import the same name from two packages; a page's scripts are one
+module to Vorpal, so the last import of the name wins (Vite's `read()`, twice).

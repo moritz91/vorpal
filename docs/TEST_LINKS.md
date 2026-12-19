@@ -50,8 +50,7 @@ changed alongside isn't necessarily a test of each of them.
 - **Calls Vorpal does not link:** methods on a value of unknown type, dynamic dispatch, and Rust
   calls written with the crate's name (`demo::mid()` from an integration test; `use demo::mid;`
   then `mid()` is linked).
-- **JavaScript tests that import their own package by its published name**
-  (`import * as z from "zod/v4"`, `from 'preact'`): the package's own source isn't linked to its
-  name yet, so such tests reach nothing in `src/`. On zod and Preact this is the main gap.
+- **JavaScript tests that import their own package by its name** were a gap until the package
+  map (CALL_EVIDENCE.md, "A package's own name", 2026-12-19); the measurement above predates it.
 - **Long pipelines:** a test that runs a whole build reaches most of a crate, but only the first
   3 calls of the way are walked by default.
