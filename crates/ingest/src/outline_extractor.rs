@@ -936,6 +936,12 @@ impl OutlineExtractor {
     } else {
       Vec::new()
     };
+    // Rust expression macros' arguments, parsed as expressions (`assert_eq!(f(x), 1)` calls `f`).
+    let macro_args = if spec.is_some() && lang == SgLang::Builtin(vorpal_language::SupportLang::Rust) {
+      crate::references::rust_macro_args(grep.root())
+    } else {
+      Vec::new()
+    };
     let root = grep.root();
     // Graceful-degradation telemetry (all languages): count tree-sitter syntax-error nodes this
     // parse produced, including MISSING nodes, plus proven macro-context failures
@@ -1408,6 +1414,43 @@ impl OutlineExtractor {
       } else if let Some(signer) = signer.as_mut() {
         for node in sub.root().dfs() {
           signer.visit(&node);
+        }
+      }
+    }
+    if let Some(spec) = spec {
+      for args in &macro_args {
+        // The innermost definition around the arguments, as the walk attributes a call.
+        let Some(from) = spans
+          .iter()
+          .filter(|(range, _)| range.contains(&args.at))
+          .min_by_key(|(range, _)| range.end - range.start)
+          .map(|(_, id)| *id)
+        else {
+          continue;
+        };
+        let wrapper = args.root.root();
+        let local = [(0..wrapper.range().end, from)];
+        let (mut found, mut scratch_bindings, mut scratch_requests) = (Vec::new(), Vec::new(), Vec::new());
+        extract_references_with_facts(
+          wrapper,
+          spec,
+          crate::references::resolved_typefacts(lang),
+          &local,
+          &entities,
+          &mut found,
+          &mut scratch_bindings,
+          &mut scratch_requests,
+          None,
+        );
+        for mut r in found {
+          let (Ok(start), Ok(end)) = (u32::try_from(i64::from(r.start) + args.delta), u32::try_from(i64::from(r.end) + args.delta)) else {
+            continue;
+          };
+          if r.name == crate::references::MACRO_WRAPPER_CALL || r.kind == vorpal_resolve::RefKind::Import || (start as usize) < args.at {
+            continue;
+          }
+          (r.start, r.end) = (start, end);
+          raw.push(r);
         }
       }
     }

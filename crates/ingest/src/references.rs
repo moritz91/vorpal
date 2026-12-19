@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 9;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 10;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3608,6 +3608,72 @@ fn callee_name<'t>(node: &SgNode<'t>) -> Option<Cow<'t, str>> {
     }
   }
   None
+}
+
+/// Rust macros whose arguments are ordinary expressions, so a call written in them is a call:
+/// `assert_eq!(f(x), 1)`. The grammar gives every macro's arguments as unparsed tokens; these
+/// are parsed again as expressions ([`rust_macro_args`]). A user macro's arguments can be
+/// anything (patterns, types, its own syntax) and stay unparsed, as does `matches!`'s pattern.
+const RUST_EXPRESSION_MACROS: &[&str] = &[
+  "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "format",
+  "format_args", "print", "println", "eprint", "eprintln", "write", "writeln", "panic", "dbg", "vec",
+  "todo", "unimplemented", "unreachable",
+];
+
+/// The name the wrapper's own call gets: dropped from what its walk finds.
+pub(crate) const MACRO_WRAPPER_CALL: &str = "__vorpal_macro_args";
+
+/// One expression macro's arguments, parsed on their own: `root` is a small Rust function
+/// holding the argument text verbatim, `delta` adds to an offset in it to give the offset in the
+/// file, `at` is the arguments' start in the file (for the enclosing definition).
+pub(crate) struct MacroArgs {
+  pub(crate) root: crate::outline_extractor::ParsedRoot,
+  pub(crate) delta: i64,
+  pub(crate) at: usize,
+}
+
+/// The arguments of every expression macro under `root` ([`RUST_EXPRESSION_MACROS`]), nested ones
+/// (`assert_eq!(format!(…), …)`) included, each parsed as expressions in a wrapper function:
+/// `vec![…]` as an array (`[x; n]`), the others as a call's arguments.
+pub(crate) fn rust_macro_args(root: SgNode<'_>) -> Vec<MacroArgs> {
+  let mut out = Vec::new();
+  collect_macro_args(root, 0, 0, &mut out);
+  out
+}
+
+fn collect_macro_args(root: SgNode<'_>, delta: i64, depth: u8, out: &mut Vec<MacroArgs>) {
+  if depth > 4 {
+    return;
+  }
+  for node in root.dfs() {
+    if node.kind() != "macro_invocation" {
+      continue;
+    }
+    let Some(name) = node.field("macro").and_then(|m| callee_name(&m)) else { continue };
+    if !RUST_EXPRESSION_MACROS.contains(&name.as_ref()) {
+      continue;
+    }
+    let Some(tokens) = node.children().find(|c| c.kind() == "token_tree") else { continue };
+    let text = tokens.text();
+    if text.len() < 2 || !matches!(text.as_bytes()[0], b'(' | b'[') {
+      continue;
+    }
+    let inner = &text[1..text.len() - 1];
+    let (prefix, suffix) = if name == "vec" {
+      ("fn __m() { [".to_string(), "]; }")
+    } else {
+      (format!("fn __m() {{ {MACRO_WRAPPER_CALL}("), "); }")
+    };
+    let wrapper = format!("{prefix}{inner}{suffix}");
+    let parsed = vorpal_core::tree_sitter::LanguageExt::grep(&SgLang::Builtin(vorpal_language::SupportLang::Rust), &wrapper);
+    let inner_start = tokens.range().start as i64 + 1;
+    let at = inner_start + delta;
+    let delta = at - prefix.len() as i64;
+    let mut nested = Vec::new();
+    collect_macro_args(parsed.root(), delta, depth + 1, &mut nested);
+    out.push(MacroArgs { root: parsed, delta, at: at as usize });
+    out.extend(nested);
+  }
 }
 
 /// The innermost (smallest) definition span containing `offset` — for call attribution.
