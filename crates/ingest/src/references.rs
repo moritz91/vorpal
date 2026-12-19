@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 10;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 11;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3613,12 +3613,42 @@ fn callee_name<'t>(node: &SgNode<'t>) -> Option<Cow<'t, str>> {
 /// Rust macros whose arguments are ordinary expressions, so a call written in them is a call:
 /// `assert_eq!(f(x), 1)`. The grammar gives every macro's arguments as unparsed tokens; these
 /// are parsed again as expressions ([`rust_macro_args`]). A user macro's arguments can be
-/// anything (patterns, types, its own syntax) and stay unparsed, as does `matches!`'s pattern.
+/// anything (patterns, types, its own syntax) and stay unparsed. `matches!`'s pattern parses as a
+/// pattern.
 const RUST_EXPRESSION_MACROS: &[&str] = &[
   "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "format",
   "format_args", "print", "println", "eprint", "eprintln", "write", "writeln", "panic", "dbg", "vec",
-  "todo", "unimplemented", "unreachable",
+  "todo", "unimplemented", "unreachable", "matches",
 ];
+
+/// The byte offset of the first comma outside brackets, strings and character literals.
+fn first_top_level_comma(text: &str) -> Option<usize> {
+  let (bytes, mut depth, mut i) = (text.as_bytes(), 0usize, 0);
+  while i < bytes.len() {
+    match bytes[i] {
+      b'(' | b'[' | b'{' => depth += 1,
+      b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+      b',' if depth == 0 => return Some(i),
+      b'"' => {
+        i += 1;
+        while i < bytes.len() && bytes[i] != b'"' {
+          i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+      }
+      // A character literal ('(' or '\''), not a lifetime ('a).
+      b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
+      b'\'' if bytes.get(i + 1) == Some(&b'\\') => {
+        i += 2;
+        while i < bytes.len() && bytes[i] != b'\'' {
+          i += 1;
+        }
+      }
+      _ => {}
+    }
+    i += 1;
+  }
+  None
+}
 
 /// The name the wrapper's own call gets: dropped from what its walk finds.
 pub(crate) const MACRO_WRAPPER_CALL: &str = "__vorpal_macro_args";
@@ -3634,7 +3664,7 @@ pub(crate) struct MacroArgs {
 
 /// The arguments of every expression macro under `root` ([`RUST_EXPRESSION_MACROS`]), nested ones
 /// (`assert_eq!(format!(…), …)`) included, each parsed as expressions in a wrapper function:
-/// `vec![…]` as an array (`[x; n]`), the others as a call's arguments.
+/// `vec![…]` as an array (`[x; n]`), `matches!` as a `match`, the others as a call's arguments.
 pub(crate) fn rust_macro_args(root: SgNode<'_>) -> Vec<MacroArgs> {
   let mut out = Vec::new();
   collect_macro_args(root, 0, 0, &mut out);
@@ -3659,10 +3689,18 @@ fn collect_macro_args(root: SgNode<'_>, delta: i64, depth: u8, out: &mut Vec<Mac
       continue;
     }
     let inner = &text[1..text.len() - 1];
-    let (prefix, suffix) = if name == "vec" {
-      ("fn __m() { [".to_string(), "]; }")
+    let (prefix, suffix, inner) = if name == "matches" {
+      // `matches!(expr, pattern if guard)` reads as `match expr { pattern if guard => () }`: the
+      // separating comma becomes the brace, so every byte keeps its place, and the pattern
+      // parses as one (its variants are no calls).
+      let Some(comma) = first_top_level_comma(inner) else { continue };
+      let mut body = inner.to_string();
+      body.replace_range(comma..comma + 1, "{");
+      ("fn __m() { match ".to_string(), " => () } }", std::borrow::Cow::Owned(body))
+    } else if name == "vec" {
+      ("fn __m() { [".to_string(), "]; }", std::borrow::Cow::Borrowed(inner))
     } else {
-      (format!("fn __m() {{ {MACRO_WRAPPER_CALL}("), "); }")
+      (format!("fn __m() {{ {MACRO_WRAPPER_CALL}("), "); }", std::borrow::Cow::Borrowed(inner))
     };
     let wrapper = format!("{prefix}{inner}{suffix}");
     let parsed = vorpal_core::tree_sitter::LanguageExt::grep(&SgLang::Builtin(vorpal_language::SupportLang::Rust), &wrapper);
@@ -3738,6 +3776,16 @@ mod tests {
       .collect();
     refs.sort_by(|a, b| a.0.cmp(&b.0));
     refs
+  }
+
+  #[test]
+  fn the_first_top_level_comma_skips_brackets_strings_and_character_literals() {
+    assert_eq!(super::first_top_level_comma("f(a, b), Some(_)"), Some(7));
+    assert_eq!(super::first_top_level_comma("s == \"a, b\", X"), Some(11));
+    assert_eq!(super::first_top_level_comma("c == ',', Y"), Some(8));
+    assert_eq!(super::first_top_level_comma("c == '\\'', Y"), Some(9));
+    assert_eq!(super::first_top_level_comma("x: &'a str, Z"), Some(10));
+    assert_eq!(super::first_top_level_comma("[1, 2]"), None);
   }
 
   #[test]

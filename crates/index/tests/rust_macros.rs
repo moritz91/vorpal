@@ -8,7 +8,7 @@ use vorpal_index::build_index;
 use vorpal_index::tests_for::tests_for;
 use vorpal_kg::{EdgeType, EvidenceOutcome, Kg, NodeId};
 
-const LIB: &str = "pub fn test_counts(lines: &[&str]) -> u32 { lines.len() as u32 }\npub fn helper() -> u32 { 1 }\npub fn render() -> String { String::new() }\n\n#[cfg(test)]\nmod tests {\n    use super::test_counts;\n\n    #[test]\n    fn counts() {\n        assert_eq!(test_counts(&[\"a\"]), 1);\n        assert!(helper() > 0, \"helper was {}\", render());\n        let v = vec![helper(); 3];\n        assert_eq!(format!(\"{}\", render()), String::new(), \"{:?}\", v);\n    }\n}\n";
+const LIB: &str = "pub fn test_counts(lines: &[&str]) -> u32 { lines.len() as u32 }\npub fn helper() -> u32 { 1 }\npub fn render() -> String { String::new() }\npub enum Kind { Big(u32), Small }\npub fn classify(n: u32) -> Kind { if n > 0 { Kind::Big(n) } else { Kind::Small } }\n\n#[cfg(test)]\nmod tests {\n    use super::test_counts;\n\n    #[test]\n    fn counts() {\n        assert_eq!(test_counts(&[\"a\"]), 1);\n        assert!(helper() > 0, \"helper was {}\", render());\n        let v = vec![helper(); 3];\n        assert_eq!(format!(\"{}\", render()), String::new(), \"{:?}\", v);\n        assert!(matches!(classify(1), Kind::Big(_) if helper() > 0));\n    }\n}\n";
 
 #[test]
 fn calls_in_expression_macro_arguments_bind_at_their_places() {
@@ -39,10 +39,13 @@ fn calls_in_expression_macro_arguments_bind_at_their_places() {
     ("test_counts", "test_counts(&[\"a\"])"),
     ("helper", "helper()"),
     ("render", "render()"),
+    ("classify", "classify(1)"),
   ] {
     assert!(found.contains(&(want.0.to_string(), want.1.to_string())), "missing {want:?} in {found:?}");
   }
   assert!(found.iter().all(|(name, _)| !name.starts_with("__")), "{found:?}");
+  // `matches!`'s pattern is a pattern: its variant is no call.
+  assert!(found.iter().all(|(name, _)| name != "Big"), "{found:?}");
   // The test now reaches what it asserts on.
   let target = (0..kg.node_count() as u64).map(NodeId::new).find(|&n| kg.node(n).is_some_and(|v| v.name == "test_counts")).unwrap();
   let tests: Vec<String> = tests_for(&kg, target, 3, 10).iter().map(|h| kg.node(NodeId::new(h.test)).unwrap().name.to_string()).collect();
