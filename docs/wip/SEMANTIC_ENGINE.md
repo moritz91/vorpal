@@ -597,8 +597,10 @@ or reviewed by that session.
   named definitions and about their callers and callees one hop away, binding ones
   (invariant, constraint, decision, requirement at `documented` or higher) weighted first;
   `knowledge_impact` follows callers two hops over edges not guessed by name; a landing asks
-  about statements one hop away from what it changed. A deeper walk (2–3 hops with the path
-  shown, ranked by distance and edge grade) is Loom's to decide; Vorpal needs nothing new for it.
+  about statements one hop away from what it changed. Since 2026-12-20 (Loom 7d1e16c) both the
+  context and an agent's start prompt also bring binding statements two and three calls away,
+  over calls not guessed by name, nearer first, each with its chain ("through h, which calls g,
+  which calls f"). Vorpal needed nothing new for it.
 
 ### Milestones 6 and 7 — recorded knowledge, Loom
 
