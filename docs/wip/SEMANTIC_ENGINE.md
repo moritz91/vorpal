@@ -461,9 +461,26 @@ or reviewed by that session.
   Attribution (ablation `VORPAL_CONTEXT_EXPAND=off`): signature-first packing of more
   anchors gives most of it; the graph expansion adds 0.06–0.09 on Loom, 0.01–0.02 on
   vcs-lab. Caveat: at small budgets many items are signature lines (locating, not reading).
-- **Not measured (left, §11):** the commit-history numbers for the encoder configuration;
-  context with the encoder. Statements in the pack: Loom's `knowledge_context` joins them
-  with Vorpal's code pack (milestones 6 and 7).
+- **With the encoder (measured 2026-12-20, main 680bfd5b):** the same commit tasks, asked
+  at each parent revision, once with the lexical default and once with CodeRankEmbed
+  (encoder config, CUDA), paired per task; 95 % bootstrap intervals of the difference.
+  Search is `vorpal search` (MRR); context is evidence recall of the pack as above.
+
+  | | Loom (n 112) | vcs-lab (n 85) | Vorpal (n 113) |
+  |---|---|---|---|
+  | search MRR, lexical → encoder | 0.225 → **0.272** (+0.047 [+0.003, +0.090]) | 0.150 → 0.146 (−0.004 [−0.046, +0.040]) | 0.172 → 0.191 (+0.018 [−0.015, +0.051]) |
+  | context @ 2 000 | 0.490 → 0.532 (+0.042 [−0.006, +0.093]) | 0.343 → 0.380 (+0.037 [−0.039, +0.111]) | 0.453 → 0.439 (−0.014 [−0.077, +0.046]) |
+  | context @ 4 000 | 0.507 → 0.539 (+0.031 [−0.017, +0.081]) | 0.354 → 0.423 (+0.068 [−0.002, +0.137]) | 0.473 → 0.499 (+0.025 [−0.033, +0.083]) |
+  | context @ 8 000 | 0.535 → **0.589** (+0.054 [+0.002, +0.110]) | 0.386 → **0.497** (+0.111 [+0.038, +0.186]) | 0.515 → 0.545 (+0.030 [−0.021, +0.081]) |
+
+  The lexical numbers reproduce milestone 3's on today's code (MRR 0.225 / 0.150 / 0.172;
+  context @ 2 000 0.490 / 0.343). The encoder helps or holds almost everywhere, by small
+  amounts: clearly on Loom's search and on the larger packs, where the dense channel's
+  anchors bring in code the subject's words don't name; within noise elsewhere, and never
+  clearly worse. It costs the model and a GPU (or 0.3 s per query on the CPU, §10
+  milestone 8); the lexical default stays the default, the encoder an opt-in that pays at
+  larger budgets. Statements in the pack: Loom's `knowledge_context` joins them with
+  Vorpal's code pack (milestones 6 and 7).
 
 ### Milestone 4 — revision-aware indexing
 
@@ -698,9 +715,12 @@ or reviewed by that session.
 - **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
   calls through shared global objects in JavaScript, which only one project used
   (`docs/CALL_EVIDENCE.md`).
-- **Not measured:** the commit-history task numbers and context-pack evidence recall with the
-  encoder on (milestone 3 measured the lexical tiers); whether `wgpu` or CUDA should be tried
-  first where both open (no `wgpu` adapter on the measuring machine); real agents' task
+- **Measured since:** the commit-history task numbers and context-pack evidence recall with
+  the encoder on (§10 milestone 3, 2026-12-20).
+- **Not measured:** whether `wgpu` or CUDA should be tried
+  first where both open (no `wgpu` adapter on the measuring machine: under WSL2 the GPU is
+  reached through CUDA and Direct3D 12 only, and Ubuntu's Mesa has no Vulkan-on-D3D12
+  driver); real agents' task
   outcomes with and without the context tool (milestone 8 ran simulated agents; in Loom, agents
   seldom call the tool unasked, which is Loom's to address).
 - **Known limits, documented in `docs/CALL_EVIDENCE.md`:** tracked files a `.gitignore` excludes
