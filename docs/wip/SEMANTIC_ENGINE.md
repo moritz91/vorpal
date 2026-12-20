@@ -1,7 +1,8 @@
 # Semantic engine — revision-aware hybrid retrieval and context assembly
 
-Status: MILESTONE 1 DONE, MILESTONE 2 IN PROGRESS (2026-12-16). The owner approved D1–D5
-(§9) as recommended. Progress per milestone is recorded in §10. Numbers in §3 come from `evals/taskmine.py`, `evals/knowmine.py`,
+Status: ALL EIGHT MILESTONES DONE (2026-12-20, main 6db61a6c), milestone 6 as narrowed by the
+owner (§10, "Milestone 6"). The owner approved D1–D5 (§9) as recommended. Progress per
+milestone is recorded in §10; what is left, deferred or dropped is listed in §11. Numbers in §3 come from `evals/taskmine.py`, `evals/knowmine.py`,
 `cargo xtask taskeval`, `evals/taskeval.py` and `evals/embed_arms.py` (this branch).
 
 Guiding principle: **semantic retrieval discovers where to look; the graph establishes
@@ -460,8 +461,9 @@ or reviewed by that session.
   Attribution (ablation `VORPAL_CONTEXT_EXPAND=off`): signature-first packing of more
   anchors gives most of it; the graph expansion adds 0.06–0.09 on Loom, 0.01–0.02 on
   vcs-lab. Caveat: at small budgets many items are signature lines (locating, not reading).
-- **Open:** the commit-history numbers for the encoder configuration; context with the
-  encoder; statements in the pack (milestone 6, with Loom's status).
+- **Not measured (left, §11):** the commit-history numbers for the encoder configuration;
+  context with the encoder. Statements in the pack: Loom's `knowledge_context` joins them
+  with Vorpal's code pack (milestones 6 and 7).
 
 ### Milestone 4 — revision-aware indexing
 
@@ -503,9 +505,10 @@ or reviewed by that session.
   query reads exactly one immutable generation, with no base/delta merge to get wrong. The
   embedding work, the only expensive part, is already shared through the vector store. To be
   revisited if a kernel-size tree has to serve many workspaces.
-- **Open:** the power-cut test (done in milestone 8); garbage collection of the vector store (it only grows, by
-  about 3.1 KB per new definition text: 116 revisions of this repository hold 22 549 texts,
-  ~70 MB); the workspace lifecycle in Loom (milestone 7).
+- **Closed later:** the power-cut test (milestone 8); garbage collection of the vector store,
+  which grew by about 3.1 KB per new definition text (116 revisions of this repository hold
+  22 549 texts, ~70 MB), is now a size limit with least-recently-used segments dropped
+  (milestone 8); the workspace lifecycle in Loom (`close_index`, milestone 8).
 
 ### Milestone 5 — GPU
 
@@ -570,10 +573,34 @@ or reviewed by that session.
   hold its own encoder, ≈ 0.5 GB of memory each and again on the device; with one index per
   workspace (D5) that multiplies. Handles on the same model directory now share one, found
   by path plus the files' lengths and times, so replacing a model opens the new one.
-- **Open:** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
+- **Not measured (left, §11):** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
   should be the faster one (no host round trips), but this machine has no `wgpu` adapter to
   measure that on.
 - **cuVS stays deferred** per the decision above; nothing in milestones 6 and 7 so far needs it.
+
+### Milestone 6 — deep knowledge, as narrowed
+
+- **Decided by the owner (2026-12-19):** statements as nodes in Vorpal and model-written
+  summaries are dropped. Loom is the only writer of statements and already joins them with
+  Vorpal's code in `knowledge_context`; a second store in Vorpal would duplicate it, and a
+  summary is one more unverified text to keep fresh. §4.1's `summary` unit is not built.
+- **Test links (done 2026-12-19):** `vorpal_index::tests_for` walks a definition's callers back
+  to test code; context packs carry `test` items, MCP `graph` has `relation: "tests"`.
+  Measured against coverage (`docs/TEST_LINKS.md`): at 3 calls back a right test is named for
+  57% of 952 Rust functions (precision of the nearest 0.88) and 70% of 470 JavaScript functions
+  (0.82). Calls the graph didn't see were the main loss; fixing them raised the Rust figure
+  from 44%: package and crate names bind to their source, grouped Rust `use` lists, and calls
+  inside Rust expression macros (`assert_eq!`, `vec!`, `matches!`, …), see
+  `docs/CALL_EVIDENCE.md`.
+- **Invariants of neighbouring code (in Loom):** statements are Loom's (the split of
+  2026-12-16), so the relation lives there. `knowledge_context` brings statements about the
+  named definitions and about their callers and callees one hop away, binding ones
+  (invariant, constraint, decision, requirement at `documented` or higher) weighted first;
+  `knowledge_impact` follows callers two hops over edges not guessed by name; a landing asks
+  about statements one hop away from what it changed. Since 2026-12-20 (Loom 7d1e16c) both the
+  context and an agent's start prompt also bring binding statements two and three calls away,
+  over calls not guessed by name, nearer first, each with its chain ("through h, which calls g,
+  which calls f"). Vorpal needed nothing new for it.
 
 ### Milestones 6 and 7 — recorded knowledge, Loom
 
@@ -663,3 +690,19 @@ or reviewed by that session.
 - **macOS (2026-12-19):** the whole workspace passes on macOS 15 (`.github/workflows/macos.yml`,
   manual), with the tests' temp directory on a physical path (macOS's `/var` is a symlink, and
   C++ macro recovery refuses redirected source roots).
+
+## 11. Left, deferred, dropped (2026-12-20)
+
+- **Deferred by decision:** cuVS (§9) until an index reaches a few hundred thousand
+  definitions; this repository has about 25 000. The encoder runs on the GPU instead.
+- **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
+  calls through shared global objects in JavaScript, which only one project used
+  (`docs/CALL_EVIDENCE.md`).
+- **Not measured:** the commit-history task numbers and context-pack evidence recall with the
+  encoder on (milestone 3 measured the lexical tiers); whether `wgpu` or CUDA should be tried
+  first where both open (no `wgpu` adapter on the measuring machine); real agents' task
+  outcomes with and without the context tool (milestone 8 ran simulated agents; in Loom, agents
+  seldom call the tool unasked, which is Loom's to address).
+- **Known limits, documented in `docs/CALL_EVIDENCE.md`:** tracked files a `.gitignore` excludes
+  are not indexed; an HTML page's module scripts are one module; arguments of user
+  `macro_rules!` macros are not parsed; ES files that only export are not seen as modules.
