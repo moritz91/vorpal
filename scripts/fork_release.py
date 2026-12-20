@@ -60,7 +60,9 @@ def check(tag):
     require(workspace["package"]["repository"] == REPOSITORY, "Wrong Cargo repository")
     for name, dependency in workspace["dependencies"].items():
         if isinstance(dependency, dict) and "path" in dependency and name.startswith("vorpal"):
-            require(dependency["version"] == version, f"Wrong dependency version: {name}")
+            # Cargo ignores build metadata in a requirement (and warns about it), so the
+            # internal requirements carry the upstream part only: "0.10.2" for "0.10.2+moritz.N".
+            require(dependency["version"] == version.split("+")[0], f"Wrong dependency version: {name}")
     for package in tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]:
         if "source" not in package and (package["name"].startswith("vorpal") or package["name"] == "wasm"):
             require(package["version"] == version, f"Wrong lock version: {package['name']}")
