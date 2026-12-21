@@ -17,9 +17,10 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use crate::encoder::f32_to_f16_bits;
+use crate::gpu::Combiner;
 
 // ---------------------------------------------------------------- DLPack (v1.0 layout)
 
@@ -344,17 +345,15 @@ struct Request {
   query: Vec<u16>,
   take: usize,
   admitted: Option<Vec<u32>>,
-  answer: Mutex<Option<Answer>>,
 }
 
 /// A row matrix resident on the GPU with its exact (brute-force) inner-product index.
 ///
-/// Concurrent searches are combined: each caller queues its query, and whoever holds the
-/// device next answers every queued query in one batch, so many agents' queries cost
-/// about one device round trip instead of one each.
+/// Concurrent searches are combined ([`crate::gpu`]): each caller queues its query, and
+/// whoever holds the matrix next answers every queued query in one batch, in its device
+/// turn, so many agents' queries cost about one device round trip instead of one each.
 pub struct DeviceMatrix {
-  inner: Mutex<Inner>,
-  queue: Mutex<Vec<std::sync::Arc<Request>>>,
+  work: Combiner<Inner, Request, Answer>,
   n: usize,
   dim: usize,
 }
@@ -392,8 +391,7 @@ impl DeviceMatrix {
     })();
     match built {
       Ok(index) => Ok(DeviceMatrix {
-        inner: Mutex::new(Inner { device, rows, index, scratch: Scratch::default() }),
-        queue: Mutex::new(Vec::new()),
+        work: Combiner::new(Inner { device, rows, index, scratch: Scratch::default() }, MAX_BATCH),
         n,
         dim,
       }),
@@ -425,45 +423,24 @@ impl DeviceMatrix {
       return Ok(Vec::new());
     }
     let words = self.n.div_ceil(32);
-    let request = std::sync::Arc::new(Request {
+    let request = Request {
       query: query.iter().map(|&v| f32_to_f16_bits(v)).collect(),
       take: take.min(self.n),
       admitted: admitted.filter(|bits| bits.len() >= words).map(|bits| bits[..words].to_vec()),
-      answer: Mutex::new(None),
-    });
-    self.queue.lock().unwrap_or_else(|p| p.into_inner()).push(request.clone());
-    loop {
-      if let Some(answer) = request.answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
-        return answer;
-      }
-      let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-      // A caller that held the device before may have answered this request.
-      if let Some(answer) = request.answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
-        return answer;
-      }
-      let batch: Vec<std::sync::Arc<Request>> = {
-        let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-        let cut = queue.len().min(MAX_BATCH);
-        queue.drain(..cut).collect()
-      };
-      if batch.is_empty() {
-        continue;
-      }
-      let answers = self.run(&mut inner, &batch);
-      for (req, answer) in batch.iter().zip(answers) {
-        *req.answer.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
-      }
-    }
+    };
+    let (n, dim) = (self.n, self.dim);
+    self.work.call(request, |inner, batch| Self::run(n, dim, inner, &batch))
   }
 
   /// One device call for `batch`: every query against every row, at the batch's
   /// largest `take`, each query's own admitted rows as its row of the bitmap.
-  fn run(&self, inner: &mut Inner, batch: &[std::sync::Arc<Request>]) -> Vec<Result<Vec<(usize, f32)>, String>> {
-    let (b, n, dim) = (batch.len(), self.n, self.dim);
+  fn run(n: usize, dim: usize, inner: &mut Inner, batch: &[Request]) -> Vec<Answer> {
+    let b = batch.len();
     let k = batch.iter().map(|r| r.take).max().unwrap_or(1);
     let filtered = batch.iter().any(|r| r.admitted.is_some());
     let Inner { device, index, scratch, .. } = inner;
     let result = (|| -> Result<(Vec<i64>, Vec<f32>), String> {
+      let _turn = crate::gpu::turn();
       let qptr = Scratch::ensure(device, &mut scratch.queries, b * dim * 2)?;
       let nptr = Scratch::ensure(device, &mut scratch.neighbors, b * k * 8)?;
       let dptr = Scratch::ensure(device, &mut scratch.distances, b * k * 4)?;
@@ -535,7 +512,7 @@ impl DeviceMatrix {
 
 impl Drop for DeviceMatrix {
   fn drop(&mut self) {
-    let inner = self.inner.get_mut().unwrap_or_else(|p| p.into_inner());
+    let inner = self.work.state_mut();
     unsafe { (inner.device.api.index_destroy)(inner.index) };
     let Inner { device, rows, scratch, .. } = inner;
     for buf in [scratch.queries.take(), scratch.neighbors.take(), scratch.distances.take(), scratch.bitmap.take()].into_iter().flatten() {

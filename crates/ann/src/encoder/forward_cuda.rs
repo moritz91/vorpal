@@ -626,7 +626,12 @@ impl CudaEncoder {
         .max(1);
       let (part, later) = rest.split_at(fits);
       let batch: Vec<&[u32]> = part.iter().map(|&i| sequences[i]).collect();
-      let cls = self.part(&mut scratch, &batch)?;
+      // One part per device turn (crate::gpu): a long document batch lets searches in
+      // between its parts.
+      let cls = {
+        let _turn = crate::gpu::turn();
+        self.part(&mut scratch, &batch)?
+      };
       for (&i, row) in part.iter().zip(cls.chunks_exact(self.model.dim)) {
         rows[i] = row.to_vec();
       }

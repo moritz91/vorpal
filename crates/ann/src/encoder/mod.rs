@@ -39,6 +39,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use crate::gpu::Combiner;
+
 use forward::{LayerWeights, ModelWeights};
 use gemm_i8::Int8Layer;
 pub use f16::{f16_bits_to_f32, f32_to_f16_bits};
@@ -160,7 +162,12 @@ pub struct CodeEncoder {
   /// The int8 projections, quantized at the first [`GemmPath::Int8`] embed
   /// (≈113 MB beside the mapped f32 weights); an error there is stable.
   int8: OnceLock<Result<Vec<Int8Layer>, String>>,
+  /// Concurrent device-side queries, embedded together (see [`Self::embed_query_serving`]).
+  queries: Combiner<(), String, Result<Vec<f32>, String>>,
 }
+
+/// Most queries embedded in one device forward.
+const QUERY_BATCH: usize = 32;
 
 /// What [`CodeEncoder::open_shared`] matches on: the directory and, for each of its three
 /// files, length and modification time.
@@ -281,6 +288,7 @@ impl CodeEncoder {
       identity,
       rung: OnceLock::new(),
       int8: OnceLock::new(),
+      queries: Combiner::new((), QUERY_BATCH),
     };
     // Fail at open, not first embed: every tensor must exist with its exact shape.
     encoder.model_weights(None)?;
@@ -523,13 +531,24 @@ impl CodeEncoder {
   /// CUDA rung instead, for a long-lived server: milliseconds per query inside the
   /// doc-side parity bound, against opening the device once and keeping the model in its
   /// memory. Without that rung (none opened, or retired) the query runs fixed-order.
+  ///
+  /// On the device, concurrent callers' queries are combined ([`crate::gpu`]): whoever
+  /// reaches the device next embeds every waiting query in one forward. A query's row
+  /// does not depend on what it was batched with beyond the GEMMs' summation order, the
+  /// same parity bound as the doc side.
   pub fn embed_query_serving(&self, query: &str) -> Result<Vec<f32>, String> {
     static ON_DEVICE: OnceLock<bool> = OnceLock::new();
     if *ON_DEVICE.get_or_init(|| std::env::var_os("VORPAL_QUERY_ENCODER").is_some_and(|v| v == "device")) {
       let path = self.doc_side_rung().path();
       if matches!(path, GemmPath::Cuda(_)) {
-        let mut rows = self.embed_batch_with(&[&format!("{QUERY_PREFIX}{query}")], path)?;
-        return rows.pop().ok_or_else(|| "encoder: batch of one produced no row (invariant)".to_string());
+        return self.queries.call(format!("{QUERY_PREFIX}{query}"), |(), batch| {
+          let texts: Vec<&str> = batch.iter().map(String::as_str).collect();
+          match self.embed_batch_with(&texts, path) {
+            Ok(rows) if rows.len() == batch.len() => rows.into_iter().map(Ok).collect(),
+            Ok(_) => batch.iter().map(|_| Err("encoder: batch lost a row (invariant)".to_string())).collect(),
+            Err(e) => batch.iter().map(|_| Err(e.clone())).collect(),
+          }
+        });
       }
     }
     self.embed_query(query)

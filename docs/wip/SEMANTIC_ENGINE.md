@@ -602,7 +602,7 @@ or reviewed by that session.
   and is rescored on the host by the CPU path's own law, so scores and order are the CPU's;
   only the candidates differ (all of the exact top, against the int8 scan's approximation).
   Concurrent queries are combined: whoever holds the device answers every queued query in
-  one call. `VORPAL_VECTOR_BACKEND` = `cpu` (default) | `cuvs` | `auto` (from 100 000 rows).
+  one call. `VORPAL_VECTOR_BACKEND` = `cpu` (default) | `cuvs` | `auto` (from 25 000 rows).
   Per query, the dense scan alone (`examples/cuvs_crossover.rs`, synthetic rows):
 
   | rows | 1 at a time, CPU → GPU | 16 at once, CPU → GPU |
@@ -613,23 +613,35 @@ or reviewed by that session.
 
   End to end (`crates/index/examples/agents_bench.rs`: each agent its own root seeded from
   one, the production ranking with the encoder, queries embedded on the same GPU; Vorpal
-  itself, then subsets of the Linux kernel), per query p50:
+  itself, then subsets of the Linux kernel), per query p50, first without and then with the
+  GPU worker below (2026-12-21, both builds run back to back):
 
   | dense rows | 1 agent, CPU → GPU | 16 agents, CPU → GPU | 16 agents, queries/s |
   |---|---|---|---|
-  | 25 530 | 13.4 → 10.4 ms | 34 → 111 ms | 279 → 145 |
-  | 56 551 | 16.2 → 8.9 ms | 52 → 94 ms | 298 → 170 |
-  | 107 883 | 22.9 → 11.2 ms | 97 → 101 ms (p90 139 → 107) | 155 → 158 |
-  | 515 629 | 46.3 → 17.3 ms | 272 → 100 ms (p90 385 → 114) | 56 → 155 |
+  | 25 530, before | 14.4 → 10.9 ms | 40 → 119 ms | 253 → 132 |
+  | 25 530, worker | 13.9 → 11.2 ms | 35 → 35 ms (p90 110 → 84) | 282 → 339 |
+  | 107 883, before | 16.6 → 13.7 ms | 51 → 97 ms | 298 → 165 |
+  | 107 883, worker | 17.0 → 9.5 ms | 41 → 26 ms | 363 → 595 |
+  | 515 629, before | 53.9 → 18.9 ms | 398 → 109 ms | 39 → 138 |
+  | 515 629, worker | 54.5 → 18.2 ms | 414 → 61 ms | 39 → 235 |
 
-  **Why 100 000 for `auto`.** Under many agents the GPU path levels off at about 150–170
-  queries a second at every size: the query encoder and cuVS share the device, and a
-  stream of searches slows the encoder's forward about fourfold (2.3 → 8.9 ms with one
-  thread searching without pause, `examples/gpu_contention.rs`; 2.7 ms with a 1 ms pause
-  between searches). The CPU's scan runs on otherwise idle cores and outruns that ceiling
-  until its own cost grows with the rows. Raising the ceiling means one device worker that
-  batches query embeddings and searches together (§4.5's micro-batcher), not built.
-  Measured with cuVS on its own non-blocking stream and a workspace pool; neither changed
+  (An earlier run of the same bench, on another day, had the CPU at 272 ms on 515 629 rows
+  and 16 agents; both builds measured 395–414 ms here, so the machine differed, not the
+  code.)
+
+  **The GPU worker (`crates/ann/src/gpu.rs`).** Without it the GPU path levelled off at
+  about 130–170 queries a second at every size: each query's embedding ran alone under the
+  encoder's lock, and cuVS's kernels interleaved with the encoder's, a stream of searches
+  slowing a forward about fourfold (2.3 → 8.9 ms, `examples/gpu_contention.rs`). Now both
+  kinds of device work go through a combiner: whoever reaches the device next runs every
+  waiting request of its kind as one batch (up to 32 query embeddings in one forward, up to
+  64 searches in one cuVS call), and each batch holds a process-wide device turn, so the
+  encoder's and cuVS's batches follow one another. No thread is spawned; the callers take
+  turns as the worker. A document batch takes one turn per part, so indexing lets searches
+  in between. A batched query's embedding differs from a lone one's only in the GEMMs'
+  summation order, the doc side's parity bound. With the ceiling lifted, `auto` starts at
+  25 000 rows (it was 100 000), where the GPU ties the CPU under 16 agents and wins alone.
+  Before the worker, cuVS on its own non-blocking stream and a workspace pool; neither changed
   the ceiling. Tests: `crates/ann/tests/cuvs.rs` (exact top, bitmaps, concurrent callers)
   and `dense::gpu_tests` (the sidecar's GPU answer against an exact scan and the CPU's
   head), run where cuVS loads, skipped elsewhere; CI has no GPU.
@@ -755,8 +767,8 @@ or reviewed by that session.
 
 - **Built since:** cuVS exact search, opt-in (§10 milestone 5, 2026-12-21). CAGRA stays out:
   it only pays near a million rows and lost recall there.
-- **Not built:** one device worker batching query embeddings with searches, which would
-  lift the GPU path's ceiling under many agents (§10 milestone 5).
+- **Built since:** the GPU worker batching query embeddings and searches on one device
+  (§10 milestone 5, 2026-12-21): 16 agents on 515 629 rows at 235 queries a second, from 138.
 - **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
   calls through shared global objects in JavaScript, which only one project used
   (`docs/CALL_EVIDENCE.md`).
