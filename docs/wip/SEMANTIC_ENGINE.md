@@ -586,6 +586,28 @@ or reviewed by that session.
 - **Queries on the device are opt-in: `VORPAL_QUERY_ENCODER=device`**, for a long-lived
   server. The default stays the fixed-order CPU forward: the same bits on every machine, and
   no 0.6 s device open or 0.5 GB of device memory for a one-shot command.
+- **One query encoder per machine (built 2026-12-21): `vorpal serve-encoder`.** Every
+  process with `device` opens its own CUDA context and keeps the model's f32 weights
+  resident, about 820 MiB each: six agents, each with its own `vorpal mcp`, held 4.9 GB of
+  the RTX 3080's 10. `vorpal_ann::encoder::shared` serves one copy over a Unix socket
+  (`VORPAL_ENCODER_SOCKET`, else `$VORPAL_HOME/encoder.sock`, owner-only); clients set
+  `VORPAL_QUERY_ENCODER=shared` and send the query text with their model's identity, which
+  the server must hold or it refuses. Their queries meet in the server's combiner, so
+  agents share forwards. Whenever the server cannot answer, the client embeds fixed-order
+  on the CPU and says so once on stderr. Six client processes, 60 queries each, at once
+  (`crates/ann/examples/query_client.rs`):
+
+  | each process | device memory | p50 per query |
+  |---|---|---|
+  | `device`, its own copy | +4 927 MiB | 17.5–18.9 ms |
+  | CPU (default) | 0 | 112–126 ms |
+  | `shared`, one server | +821 MiB (the server) | 7.1–7.5 ms |
+
+  Left: an agent process still maps the model in host memory (≈ 0.5 GB, for its tokenizer,
+  identity and the CPU fallback), and document fills in `__warm-ann` children still open
+  the device for themselves while they run. Tests: `crates/ann/tests/shared_encoder.rs`
+  (CPU fallback bit for bit, served vectors equal the server's device ones, 16 concurrent
+  clients, another model refused), gated on the model and CUDA.
 - **One model per process (done): `CodeEncoder::open_shared`.** Every open index used to
   hold its own encoder, ≈ 0.5 GB of memory each and again on the device; with one index per
   workspace (D5) that multiplies. Handles on the same model directory now share one, found
@@ -767,6 +789,8 @@ or reviewed by that session.
 
 - **Built since:** cuVS exact search, opt-in (§10 milestone 5, 2026-12-21). CAGRA stays out:
   it only pays near a million rows and lost recall there.
+- **Built since:** one query encoder per machine, `vorpal serve-encoder` (§10 milestone 5,
+  2026-12-21).
 - **Built since:** the GPU worker batching query embeddings and searches on one device
   (§10 milestone 5, 2026-12-21): 16 agents on 515 629 rows at 235 queries a second, from 138.
 - **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
