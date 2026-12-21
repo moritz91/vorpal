@@ -61,6 +61,34 @@ pub(crate) fn global_encoder_selection() -> Option<PathBuf> {
   }
 }
 
+/// Serve query embeddings to the machine's other Vorpal processes
+/// (`vorpal serve-encoder`; `vorpal_ann::encoder::shared`): `model_dir`, else the global
+/// enable, held once on the GPU, at `socket`, else the shared encoder's default path.
+/// Returns only on failure. `ready` receives the device label and the socket path once
+/// clients can connect.
+pub fn serve_encoder(model_dir: Option<&Path>, socket: Option<&Path>, ready: impl FnOnce(&str, &Path)) -> Result<(), String> {
+  let model_dir = match model_dir {
+    Some(dir) => dir.to_path_buf(),
+    None => global_encoder_selection()
+      .ok_or_else(|| "no model: pass --model, or enable one with `vorpal enable semantic-f16`".to_string())?,
+  };
+  let socket = match socket {
+    Some(path) => path.to_path_buf(),
+    None => vorpal_ann::encoder::shared::socket_path().ok_or_else(|| "no socket path: pass --socket".to_string())?,
+  };
+  #[cfg(unix)]
+  {
+    let encoder = vorpal_ann::encoder::CodeEncoder::open_shared(&model_dir)?;
+    vorpal_ann::encoder::shared::serve(encoder, &socket, |label| ready(label, &socket))?;
+    Err(format!("{}: the listener closed", socket.display()))
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = ready;
+    Err(format!("{}: a shared encoder needs Unix sockets", socket.display()))
+  }
+}
+
 /// Write the GLOBAL enable file (tmp + rename) pointing at `model_dir`. Per-index
 /// selections keep precedence.
 pub fn enable_global(model_dir: &Path) -> Result<PathBuf, String> {

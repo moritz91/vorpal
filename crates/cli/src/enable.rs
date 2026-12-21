@@ -77,3 +77,25 @@ pub fn run_disable(arg: DisableArg) -> Result<ExitCode> {
     }
   }
 }
+
+#[derive(Parser)]
+pub struct ServeEncoderArg {
+  /// The model directory; default: the globally enabled model (`vorpal enable`).
+  #[clap(long)]
+  pub model: Option<std::path::PathBuf>,
+  /// The socket to listen on; default: `VORPAL_ENCODER_SOCKET`, else
+  /// `$VORPAL_HOME/encoder.sock` (`~/.vorpal/encoder.sock`).
+  #[clap(long)]
+  pub socket: Option<std::path::PathBuf>,
+}
+
+/// `vorpal serve-encoder`: one copy of the query encoder on the GPU for every Vorpal
+/// process on this machine that sets `VORPAL_QUERY_ENCODER=shared`. Runs until stopped.
+pub fn run_serve_encoder(arg: ServeEncoderArg) -> Result<ExitCode> {
+  let ready = |label: &str, socket: &std::path::Path| {
+    eprintln!("serving query embeddings on {label} at {}", socket.display());
+  };
+  vorpal_index::models::serve_encoder(arg.model.as_deref(), arg.socket.as_deref(), ready)
+    .map_err(|e| anyhow::anyhow!("serve-encoder: {e}"))?;
+  Ok(ExitCode::SUCCESS)
+}

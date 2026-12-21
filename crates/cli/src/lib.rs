@@ -25,7 +25,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use completions::{CompletionsArg, run_shell_completion};
 use config::ProjectConfig;
-use enable::{DisableArg, EnableArg, run_disable, run_enable};
+use enable::{DisableArg, EnableArg, ServeEncoderArg, run_disable, run_enable, run_serve_encoder};
 use grammars::{GrammarsArg, run_grammars};
 use kg::{GraphArg, IndexArg, McpArg, QueryArg, SearchArg, run_graph, run_index, run_mcp, run_query, run_search};
 use lsp::{LspArg, run_language_server};
@@ -89,6 +89,9 @@ enum Commands {
   /// Disable the advanced semantic embedder (weights stay installed;
   /// semantic-f32 | semantic-f16).
   Disable(DisableArg),
+  /// Hold the semantic embedder on the GPU once for every Vorpal process on this
+  /// machine (clients set VORPAL_QUERY_ENCODER=shared).
+  ServeEncoder(ServeEncoderArg),
   /// Measure the optional ranking features on YOUR queries and write this
   /// index's switches from the verdicts (see --queries).
   Tune(TuneArg),
@@ -195,6 +198,7 @@ pub fn main_with_args(args: impl Iterator<Item = String>) -> Result<ExitCode> {
     Commands::Search(arg) => run_search(arg),
     Commands::Enable(arg) => run_enable(arg),
     Commands::Disable(arg) => run_disable(arg),
+    Commands::ServeEncoder(arg) => run_serve_encoder(arg),
     Commands::Tune(arg) => run_tune(arg),
     Commands::Grammars(arg) => run_grammars(arg),
     Commands::Mcp(arg) => run_mcp(arg, project),

@@ -33,6 +33,7 @@ mod gemm_wgpu;
 mod forward_cuda;
 pub use forward_cuda::CudaEncoder;
 mod safetensors;
+pub mod shared;
 mod tokenizer;
 
 use std::collections::HashMap;
@@ -526,31 +527,70 @@ impl CodeEncoder {
     self.embed(&format!("{QUERY_PREFIX}{query}"))
   }
 
-  /// The query embedding a search uses. By default [`Self::embed_query`]: fixed-order on
-  /// the CPU, the same bits on every machine. `VORPAL_QUERY_ENCODER=device` runs it on the
-  /// CUDA rung instead, for a long-lived server: milliseconds per query inside the
-  /// doc-side parity bound, against opening the device once and keeping the model in its
-  /// memory. Without that rung (none opened, or retired) the query runs fixed-order.
+  /// The query embedding a search uses, by `VORPAL_QUERY_ENCODER`:
   ///
-  /// On the device, concurrent callers' queries are combined ([`crate::gpu`]): whoever
-  /// reaches the device next embeds every waiting query in one forward. A query's row
-  /// does not depend on what it was batched with beyond the GEMMs' summation order, the
-  /// same parity bound as the doc side.
+  /// - unset: [`Self::embed_query`], fixed-order on the CPU, the same bits on every
+  ///   machine.
+  /// - `device`: this process's own CUDA rung (milliseconds per query inside the doc
+  ///   side's parity bound, against opening the device and keeping the model in its
+  ///   memory). Concurrent callers' queries are combined ([`crate::gpu`]): whoever
+  ///   reaches the device next embeds every waiting query in one forward; a query's row
+  ///   differs from a lone one's only in the GEMMs' summation order. Without the rung
+  ///   (none opened, or retired) the query runs fixed-order.
+  /// - `shared`: the machine's shared encoder ([`shared`], `vorpal serve-encoder`), one
+  ///   copy of the model on the device for every process; when it cannot answer, the
+  ///   query runs fixed-order here, said once on stderr.
   pub fn embed_query_serving(&self, query: &str) -> Result<Vec<f32>, String> {
-    static ON_DEVICE: OnceLock<bool> = OnceLock::new();
-    if *ON_DEVICE.get_or_init(|| std::env::var_os("VORPAL_QUERY_ENCODER").is_some_and(|v| v == "device")) {
-      let path = self.doc_side_rung().path();
-      if matches!(path, GemmPath::Cuda(_)) {
-        return self.queries.call(format!("{QUERY_PREFIX}{query}"), |(), batch| {
-          let texts: Vec<&str> = batch.iter().map(String::as_str).collect();
-          match self.embed_batch_with(&texts, path) {
-            Ok(rows) if rows.len() == batch.len() => rows.into_iter().map(Ok).collect(),
-            Ok(_) => batch.iter().map(|_| Err("encoder: batch lost a row (invariant)".to_string())).collect(),
-            Err(e) => batch.iter().map(|_| Err(e.clone())).collect(),
-          }
-        });
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+      Cpu,
+      Device,
+      Shared,
+    }
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("VORPAL_QUERY_ENCODER").as_deref() {
+      Ok("device") => Mode::Device,
+      Ok("shared") => Mode::Shared,
+      _ => Mode::Cpu,
+    });
+    match mode {
+      Mode::Device => {
+        if let Some(row) = self.embed_query_on_device(query) {
+          return row;
+        }
       }
+      Mode::Shared => match shared::ask(self.identity, query) {
+        Ok(row) if row.len() == self.dim => return Ok(row),
+        Ok(row) => note_shared_fallback(&format!("a {}-wide vector for a {}-wide model", row.len(), self.dim)),
+        Err(reason) => note_shared_fallback(&reason),
+      },
+      Mode::Cpu => {}
     }
     self.embed_query(query)
+  }
+
+  /// The query's embedding on this process's CUDA rung, combined with concurrent
+  /// callers' ([`Self::embed_query_serving`]), or `None` without that rung.
+  pub fn embed_query_on_device(&self, query: &str) -> Option<Result<Vec<f32>, String>> {
+    let path = self.doc_side_rung().path();
+    if !matches!(path, GemmPath::Cuda(_)) {
+      return None;
+    }
+    Some(self.queries.call(format!("{QUERY_PREFIX}{query}"), |(), batch| {
+      let texts: Vec<&str> = batch.iter().map(String::as_str).collect();
+      match self.embed_batch_with(&texts, path) {
+        Ok(rows) if rows.len() == batch.len() => rows.into_iter().map(Ok).collect(),
+        Ok(_) => batch.iter().map(|_| Err("encoder: batch lost a row (invariant)".to_string())).collect(),
+        Err(e) => batch.iter().map(|_| Err(e.clone())).collect(),
+      }
+    }))
+  }
+}
+
+/// Say once per process that the shared encoder did not answer and queries embed here.
+fn note_shared_fallback(reason: &str) {
+  static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+  if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    eprintln!("vorpal: the shared query encoder did not answer ({reason}); queries embed on the CPU");
   }
 }
