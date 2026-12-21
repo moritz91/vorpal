@@ -539,8 +539,9 @@ embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on 
   processes search at once (agents, each with its own `vorpal mcp`), run `vorpal
   serve-encoder` once and give them `VORPAL_QUERY_ENCODER=shared`: the model sits on the GPU
   once and their queries are embedded together (six agents: 0.8 GB of device memory instead
-  of 4.9, 7 ms a query instead of 18 each on their own device or about 115 on the CPU); a
-  process whose server is down embeds on the CPU. Embeddings are kept for
+  of 4.9, 7 ms a query instead of 18 each on their own device or about 115 on the CPU);
+  their background index fills send their batches there too. A process whose server is
+  down embeds on its own. Embeddings are kept for
   reuse under `~/.vorpal/vectors`, at most 4 GiB (`VORPAL_VECTOR_STORE_MAX_MB`).
 - **Vector search on an NVIDIA GPU (opt-in).** `VORPAL_VECTOR_BACKEND=auto` sends the
   encoder's vector scan to the GPU through NVIDIA cuVS (exact search, so the same answers)

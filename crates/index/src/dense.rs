@@ -825,10 +825,12 @@ pub(crate) fn fill(
 ) -> Result<DenseRecord, String> {
   let round_started = std::time::Instant::now();
   let dim = encoder.dim();
-  // The device ladder (GPU → platform sgemm → fixed lanes), chosen once per
-  // encoder open; `rung.label()` is re-read at every checkpoint so the record
-  // names the rung that built the rows — including a mid-fill retirement.
-  let rung = encoder.doc_side_rung();
+  // Where rows are computed: the machine's shared encoder while it answers
+  // (`VORPAL_QUERY_ENCODER=shared`), else the device ladder (GPU → platform sgemm →
+  // fixed lanes), chosen once per encoder open; `rung.label()` is re-read at every
+  // checkpoint so the record names the rung that built the rows — including a mid-fill
+  // retirement or a server that stopped answering.
+  let rung = encoder.doc_side();
   vorpal_kg::phase_stamp(&format!("dense: GEMM rung {}", rung.label()));
   let rule = active_coverage_rule();
   let Eligible { order, referenced: referenced_count, exported_only, population } =
@@ -927,18 +929,7 @@ pub(crate) fn fill(
       }
     }
   };
-  let family_now = || -> &'static str {
-    match rung.path() {
-      vorpal_ann::encoder::GemmPath::FixedOrder => "cpu-fixed",
-      vorpal_ann::encoder::GemmPath::Throughput => "cpu-throughput",
-      vorpal_ann::encoder::GemmPath::Cuda(_) if rung.cuda().is_some_and(|cuda| cuda.fault().is_some()) => {
-        "cpu-throughput"
-      }
-      vorpal_ann::encoder::GemmPath::Cuda(_) => "cuda-forward",
-      _ if rung.gpu().is_some_and(|gpu| gpu.fault().is_some()) => "cpu-throughput",
-      _ => "wgpu",
-    }
-  };
+  let family_now = || rung.family();
   let mut store_family = family_now();
   let mut store = open_store(store_family);
   if let Some(store) = &store {
@@ -967,7 +958,7 @@ pub(crate) fn fill(
         scope.spawn(move || prepare(builder, end))
       });
       let computed =
-        if miss_texts.is_empty() { Ok(Vec::new()) } else { encoder.embed_batch_with(&miss_texts, rung.path()) };
+        if miss_texts.is_empty() { Ok(Vec::new()) } else { rung.embed(&miss_texts) };
       let prepared = producer.map(|handle| handle.join());
       (computed, prepared)
     });

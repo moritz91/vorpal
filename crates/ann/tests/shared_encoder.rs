@@ -1,7 +1,7 @@
 //! The shared query encoder (`vorpal_ann::encoder::shared`) end to end: a client with
 //! `VORPAL_QUERY_ENCODER=shared` embeds on the CPU while no server answers, then gets the
 //! server's device vectors, concurrently, matching a lone device query; a client whose
-//! model differs is refused and falls back. Gated: runs where `VORPAL_CODERANK_DIR`
+//! model differs is refused and falls back; a document fill goes through the server. Gated: runs where `VORPAL_CODERANK_DIR`
 //! names the model and the CUDA rung opens. Its own binary, because the switch is read
 //! once per process.
 
@@ -63,6 +63,21 @@ fn clients_share_one_device_encoder_and_fall_back_to_the_cpu() {
   assert_eq!(thin.embed_query_serving(query).unwrap(), lone);
   assert!(!thin.weights_resident(), "a served client holds no converted weights");
   assert!(client.weights_resident(), "the client that fell back to the CPU did convert");
+
+  // A document fill through the server: the server's own rows for the batch, its rung
+  // named, and still nothing converted (nor any device opened) in the client.
+  let documents = [
+    "fn parse(input: &str) -> Result<Ast, Error>",
+    "struct Router { routes: Vec<Route> }",
+    "impl Drop for DeviceMatrix { fn drop(&mut self) {} }",
+  ];
+  let side = thin.doc_side();
+  assert!(side.label().starts_with("shared cuda"), "label {}", side.label());
+  assert_eq!(side.family(), "cuda-forward");
+  let rows = side.embed(&documents).unwrap();
+  let local = server.embed_batch_with(&documents, server.doc_side_rung().path()).unwrap();
+  assert_eq!(rows, local, "served rows are the server's rows");
+  assert!(!thin.weights_resident(), "a fill through the server converts nothing here");
 
   let queries: Vec<String> = (0..64).map(|i| format!("find handler number {i} for the request router")).collect();
   let threads: Vec<_> = (0..16)
