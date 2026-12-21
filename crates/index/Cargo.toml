@@ -92,5 +92,10 @@ required-features = ["bench-internals"]
 name = "sweep_encoder"
 required-features = ["bench-internals"]
 
+# Several agents searching at once, each in its own seeded root, per vector backend.
+[[example]]
+name = "agents_bench"
+required-features = ["bench-internals"]
+
 [lints]
 workspace = true
