@@ -1,7 +1,7 @@
 //! One client process's query latency: `query_client MODEL_DIR QUERIES` embeds `QUERIES`
 //! distinct queries through `embed_query_serving` (so `VORPAL_QUERY_ENCODER` picks the
-//! path) and prints p50 / p90 in ms. Run several at once to see processes share, or not,
-//! the device (`vorpal serve-encoder` for `shared`).
+//! path) and prints p50 / p90 in ms and its resident memory. Run several at once to see
+//! processes share, or not, the device (`vorpal serve-encoder` for `shared`).
 
 fn main() {
   let args: Vec<String> = std::env::args().collect();
@@ -17,5 +17,9 @@ fn main() {
     })
     .collect();
   ms.sort_by(f64::total_cmp);
-  println!("p50 {:.1} ms p90 {:.1} ms", ms[n / 2], ms[n * 9 / 10]);
+  let rss = std::fs::read_to_string("/proc/self/status")
+    .ok()
+    .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(|l| l.split_whitespace().nth(1).unwrap_or("?").to_string()))
+    .unwrap_or_else(|| "?".to_string());
+  println!("p50 {:.1} ms p90 {:.1} ms, resident memory {rss} kB", ms[n / 2], ms[n * 9 / 10]);
 }

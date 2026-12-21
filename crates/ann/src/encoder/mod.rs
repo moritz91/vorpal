@@ -291,8 +291,9 @@ impl CodeEncoder {
       int8: OnceLock::new(),
       queries: Combiner::new((), QUERY_BATCH),
     };
-    // Fail at open, not first embed: every tensor must exist with its exact shape.
-    encoder.model_weights(None)?;
+    // Fail at open, not first embed: every tensor must exist with its exact shape. From
+    // the table alone: an f16 model's weights are converted only when first used.
+    encoder.check_shapes()?;
     Ok(encoder)
   }
 
@@ -322,6 +323,36 @@ impl CodeEncoder {
   /// Bytes the int8 projections hold once built (0 before the first `Int8` embed).
   pub fn int8_bytes(&self) -> usize {
     self.int8.get().and_then(|r| r.as_ref().ok()).map_or(0, |layers| layers.iter().map(Int8Layer::bytes).sum())
+  }
+
+  /// Every tensor [`Self::model_weights`] reads exists with that exact shape.
+  fn check_shapes(&self) -> Result<(), String> {
+    let (dim, inner) = (self.dim, self.inner);
+    let expect = |name: &str, shape: &[usize]| -> Result<(), String> {
+      let found = self.weights.shape(name)?;
+      if found == shape { Ok(()) } else { Err(format!("safetensors: {name} has shape {found:?}, expected {shape:?}")) }
+    };
+    for layer in 0..self.layers {
+      let p = format!("encoder.layers.{layer}.");
+      expect(&format!("{p}attn.Wqkv.weight"), &[3 * dim, dim])?;
+      expect(&format!("{p}attn.out_proj.weight"), &[dim, dim])?;
+      for norm in ["norm1.weight", "norm1.bias", "norm2.weight", "norm2.bias"] {
+        expect(&format!("{p}{norm}"), &[dim])?;
+      }
+      expect(&format!("{p}mlp.fc11.weight"), &[inner, dim])?;
+      expect(&format!("{p}mlp.fc12.weight"), &[inner, dim])?;
+      expect(&format!("{p}mlp.fc2.weight"), &[dim, inner])?;
+    }
+    expect("embeddings.token_type_embeddings.weight", &[2, dim])?;
+    expect("embeddings.word_embeddings.weight", &[self.vocab_rows, dim])?;
+    expect("emb_ln.weight", &[dim])?;
+    expect("emb_ln.bias", &[dim])
+  }
+
+  /// Whether this handle's weights are in host memory yet (an f16 model converts them
+  /// at its first forward; an f32 model is mapped and paged in by use).
+  pub fn weights_resident(&self) -> bool {
+    self.weights.resident()
   }
 
   fn model_weights<'a>(&'a self, int8: Option<&'a [Int8Layer]>) -> Result<ModelWeights<'a>, String> {

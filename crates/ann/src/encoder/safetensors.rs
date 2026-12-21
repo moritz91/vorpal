@@ -6,9 +6,11 @@
 //! with `product(shape) × dtype size` bytes and dtype-aligned starts; a file
 //! mixing dtypes (which the installer never writes) is refused. F32 files serve
 //! ZERO-COPY from the cold mapping (`StoreKind::VectorsFull` — the OS pager
-//! carries the ~550 MB working set). F16 files upconvert ONCE at open into an
-//! owned f32 arena: halved disk, full-size RSS while a handle is live — the
-//! stated f16 trade, with the f16-native kernel as the recorded follow-up lead.
+//! carries the ~550 MB working set). F16 files upconvert ONCE, at the first read of
+//! any tensor, into an owned f32 arena: halved disk, full-size RSS once a handle has
+//! computed — the stated f16 trade, with the f16-native kernel as the recorded
+//! follow-up lead. Until then (a process whose queries a shared encoder answers,
+//! `encoder::shared`) the handle holds only the table and an untouched mapping.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -19,15 +21,20 @@ use crate::encoder::f16::{f16_bits_to_f32, f32_to_f16_bits};
 enum TensorStorage {
   /// All-F32 file: slices come straight from the mapping.
   Mapped(vorpal_mem::MappedStore),
-  /// All-F16 file: one owned f32 arena built at open; table offsets address it.
-  Owned(Vec<f32>),
+  /// All-F16 file: one owned f32 arena, built at the first read from `spans` (byte
+  /// ranges of the data region, ascending); table offsets address it.
+  Converted {
+    store: vorpal_mem::MappedStore,
+    spans: Vec<(usize, usize)>,
+    arena: std::sync::OnceLock<Vec<f32>>,
+  },
 }
 
 pub struct SafeTensors {
   storage: TensorStorage,
   data_start: usize,
   /// name → (offset, length, shape). For `Mapped`: BYTES into the data region.
-  /// For `Owned`: F32 CELLS into the arena.
+  /// For `Converted`: F32 CELLS into the arena.
   table: HashMap<String, (usize, usize, Vec<usize>)>,
 }
 
@@ -163,31 +170,41 @@ impl SafeTensors {
         table,
       });
     }
-    // All-F16: upconvert once into a single arena, in ascending file-offset
-    // order (deterministic layout).
-    let total_cells: usize = entries.iter().map(|(.., start, end)| (end - start) / 2).sum();
-    let mut arena = Vec::with_capacity(total_cells);
+    // All-F16: the arena's layout is fixed now, in ascending file-offset order
+    // (deterministic); its cells are converted at the first read.
     let mut ordered: Vec<&(String, String, Vec<usize>, usize, usize)> = entries.iter().collect();
     ordered.sort_by_key(|(.., start, _)| *start);
-    let bytes = store.as_bytes();
-    let mut placed: HashMap<&str, (usize, usize)> = HashMap::with_capacity(entries.len());
-    for (name, _, _, start, end) in ordered {
-      let cell_start = arena.len();
-      for pair in bytes[data_start + start..data_start + end].chunks_exact(2) {
-        let bits = u16::from_le_bytes([pair[0], pair[1]]);
-        arena.push(f16_bits_to_f32(bits));
-      }
-      placed.insert(name.as_str(), (cell_start, arena.len() - cell_start));
-    }
-    for (name, _, shape, ..) in &entries {
-      let (cell_start, cell_len) = placed[name.as_str()];
-      table.insert(name.clone(), (cell_start, cell_len, shape.clone()));
+    let mut spans = Vec::with_capacity(ordered.len());
+    let mut cells = 0usize;
+    for (name, _, shape, start, end) in ordered {
+      let len = (end - start) / 2;
+      table.insert(name.clone(), (cells, len, shape.clone()));
+      spans.push((data_start + start, data_start + end));
+      cells += len;
     }
     Ok(SafeTensors {
-      storage: TensorStorage::Owned(arena),
+      storage: TensorStorage::Converted { store, spans, arena: std::sync::OnceLock::new() },
       data_start: 0,
       table,
     })
+  }
+
+  /// A tensor's shape, from the table alone (no weight is read).
+  pub fn shape(&self, name: &str) -> Result<&[usize], String> {
+    self
+      .table
+      .get(name)
+      .map(|(.., shape)| shape.as_slice())
+      .ok_or_else(|| format!("safetensors: no tensor named {name}"))
+  }
+
+  /// Whether the f16 weights have been converted (always true for an f32 file, which
+  /// needs no conversion).
+  pub fn resident(&self) -> bool {
+    match &self.storage {
+      TensorStorage::Mapped(_) => true,
+      TensorStorage::Converted { arena, .. } => arena.get().is_some(),
+    }
   }
 
   fn tensor(&self, name: &str) -> Result<(&[f32], &[usize]), String> {
@@ -201,7 +218,17 @@ impl SafeTensors {
         bytemuck::try_cast_slice(&store.as_bytes()[start..start + len])
           .map_err(|e| format!("safetensors: cast {name}: {e}"))?
       }
-      TensorStorage::Owned(arena) => &arena[*offset..offset + len],
+      TensorStorage::Converted { store, spans, arena } => {
+        let arena = arena.get_or_init(|| {
+          let bytes = store.as_bytes();
+          let mut arena = Vec::with_capacity(spans.iter().map(|(a, b)| (b - a) / 2).sum());
+          for &(start, end) in spans {
+            arena.extend(bytes[start..end].chunks_exact(2).map(|p| f16_bits_to_f32(u16::from_le_bytes([p[0], p[1]]))));
+          }
+          arena
+        });
+        &arena[*offset..offset + len]
+      }
     };
     Ok((floats, shape))
   }
@@ -302,4 +329,38 @@ pub fn convert_safetensors_f32_to_f16(source: &Path, target: &Path) -> Result<()
     }
   }
   std::fs::write(target, out).map_err(|e| format!("writing {}: {e}", target.display()))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A two-tensor F16 file: `b` [2] at the start of the data region, `a` [2, 2] after.
+  fn tiny_f16(path: &Path) {
+    let header = br#"{"b":{"dtype":"F16","shape":[2],"data_offsets":[0,4]},"a":{"dtype":"F16","shape":[2,2],"data_offsets":[4,12]}}"#;
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(header);
+    for v in [0.5f32, -2.0, 1.0, 2.0, 3.0, 4.0] {
+      file.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
+    }
+    std::fs::write(path, file).unwrap();
+  }
+
+  #[test]
+  fn f16_weights_convert_at_the_first_read_not_at_open() {
+    let dir = std::env::temp_dir().join(format!("vorpal-safetensors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tiny.safetensors");
+    tiny_f16(&path);
+    let tensors = SafeTensors::open(&path).unwrap();
+    assert!(!tensors.resident(), "open converts nothing");
+    assert_eq!(tensors.shape("a").unwrap(), &[2, 2]);
+    assert!(tensors.shape("missing").is_err());
+    assert!(!tensors.resident(), "a shape is read from the table");
+    assert_eq!(tensors.matrix("a", 2, 2).unwrap(), &[1.0, 2.0, 3.0, 4.0]);
+    assert!(tensors.resident());
+    assert_eq!(tensors.vector("b", 2).unwrap(), &[0.5, -2.0]);
+    assert!(tensors.matrix("a", 4, 1).is_err(), "shapes are still checked");
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }
