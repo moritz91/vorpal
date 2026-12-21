@@ -607,8 +607,13 @@ or reviewed by that session.
   not at open (shapes are checked from the safetensors table), so a process whose queries
   the server answers holds the tokenizer and an untouched mapping: 11 MB resident against
   815 MB for a client that embeds on the CPU, 1.3 GB with its own device. A fallback to the
-  CPU converts them then. Left: document fills in `__warm-ann` children still open the
-  device for themselves while they run. Tests: `crates/ann/tests/shared_encoder.rs`
+  CPU converts them then. Document fills go through the server too: with `shared`, a
+  fill (a `__warm-ann` child, or any builder) sends its batches there while the server
+  answers, and continues on its own rung if it stops. The rows are the same computation,
+  byte for byte: a fill of Vorpal's own `crates/` (9 758 rows) wrote an identical
+  `ann.dense` either way, recorded as `shared cuda-forward`; on its own the child added
+  979 MiB on the device and took 11.0 s (most of it opening the device), through the
+  server 22 MiB and 2.2 s. Tests: `crates/ann/tests/shared_encoder.rs`
   (CPU fallback bit for bit, served vectors equal the server's device ones, 16 concurrent
   clients, another model refused), gated on the model and CUDA.
 - **One model per process (done): `CodeEncoder::open_shared`.** Every open index used to

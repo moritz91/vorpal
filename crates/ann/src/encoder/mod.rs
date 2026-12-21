@@ -99,6 +99,18 @@ impl DocSideRung {
     }
   }
 
+  /// The family of rows this rung computes right now, for the vector store's partitions:
+  /// `cuda-forward`, `wgpu`, or `cpu-throughput` (a retired device rung included).
+  pub fn family(&self) -> &'static str {
+    match self.path() {
+      GemmPath::FixedOrder => "cpu-fixed",
+      GemmPath::Throughput => "cpu-throughput",
+      GemmPath::Cuda(_) => "cuda-forward",
+      _ if self.gpu.as_ref().is_some_and(|gpu| gpu.fault().is_some()) => "cpu-throughput",
+      _ => "wgpu",
+    }
+  }
+
   /// The CUDA handle when that rung was chosen (retired or not).
   pub fn cuda(&self) -> Option<&CudaEncoder> {
     self.cuda.as_ref()
@@ -572,19 +584,7 @@ impl CodeEncoder {
   ///   copy of the model on the device for every process; when it cannot answer, the
   ///   query runs fixed-order here, said once on stderr.
   pub fn embed_query_serving(&self, query: &str) -> Result<Vec<f32>, String> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mode {
-      Cpu,
-      Device,
-      Shared,
-    }
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    let mode = *MODE.get_or_init(|| match std::env::var("VORPAL_QUERY_ENCODER").as_deref() {
-      Ok("device") => Mode::Device,
-      Ok("shared") => Mode::Shared,
-      _ => Mode::Cpu,
-    });
-    match mode {
+    match query_mode() {
       Mode::Device => {
         if let Some(row) = self.embed_query_on_device(query) {
           return row;
@@ -598,6 +598,16 @@ impl CodeEncoder {
       Mode::Cpu => {}
     }
     self.embed_query(query)
+  }
+
+  /// Where this handle's document fills compute ([`DocSide`]): with
+  /// `VORPAL_QUERY_ENCODER=shared`, the shared server if it answers now (asked for its
+  /// label, nothing embedded), else this handle's own rung.
+  pub fn doc_side(&self) -> DocSide<'_> {
+    let server = (query_mode() == Mode::Shared)
+      .then(|| shared::ask_documents(self.identity, &[]).ok().map(|answer| answer.label))
+      .flatten();
+    DocSide { encoder: self, server: Mutex::new(server) }
   }
 
   /// The query's embedding on this process's CUDA rung, combined with concurrent
@@ -615,6 +625,80 @@ impl CodeEncoder {
         Err(e) => batch.iter().map(|_| Err(e.clone())).collect(),
       }
     }))
+  }
+}
+
+/// `VORPAL_QUERY_ENCODER`, read once per process (see [`CodeEncoder::embed_query_serving`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+  Cpu,
+  Device,
+  Shared,
+}
+
+fn query_mode() -> Mode {
+  static MODE: OnceLock<Mode> = OnceLock::new();
+  *MODE.get_or_init(|| match std::env::var("VORPAL_QUERY_ENCODER").as_deref() {
+    Ok("device") => Mode::Device,
+    Ok("shared") => Mode::Shared,
+    _ => Mode::Cpu,
+  })
+}
+
+/// Where a document fill's rows are computed: the machine's shared encoder while it
+/// answers (`VORPAL_QUERY_ENCODER=shared`; [`shared`]), else this handle's own rung
+/// ([`CodeEncoder::doc_side_rung`], opened only when first needed). A fill whose server
+/// stops answering continues on its own rung, said once on stderr; rows are the same
+/// computation either way (the server runs this rung's code on its device).
+pub struct DocSide<'a> {
+  encoder: &'a CodeEncoder,
+  /// The server's rung label while the server is in use.
+  server: Mutex<Option<String>>,
+}
+
+impl DocSide<'_> {
+  fn server(&self) -> Option<String> {
+    self.server.lock().unwrap_or_else(|p| p.into_inner()).clone()
+  }
+
+  /// Provenance label for the sidecar record.
+  pub fn label(&self) -> String {
+    match self.server() {
+      Some(label) => format!("shared {label}"),
+      None => self.encoder.doc_side_rung().label(),
+    }
+  }
+
+  /// The vector store partition of the rows computed now ([`DocSideRung::family`]).
+  pub fn family(&self) -> &'static str {
+    match self.server() {
+      // A server runs only on the CUDA rung, and says so when that rung retires.
+      Some(_) => "cuda-forward",
+      None => self.encoder.doc_side_rung().family(),
+    }
+  }
+
+  /// L2-normalized rows for `texts`, in their order.
+  pub fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+    if self.server().is_some() {
+      match shared::ask_documents(self.encoder.identity, texts) {
+        Ok(answer) if answer.rows.len() == texts.len() && answer.rows.iter().all(|row| row.len() == self.encoder.dim) => {
+          *self.server.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer.label);
+          return Ok(answer.rows);
+        }
+        Ok(_) => note_fill_fallback("the server's batch had the wrong shape"),
+        Err(reason) => note_fill_fallback(&reason),
+      }
+      *self.server.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+    self.encoder.embed_batch_with(texts, self.encoder.doc_side_rung().path())
+  }
+}
+
+fn note_fill_fallback(reason: &str) {
+  static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+  if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    eprintln!("vorpal: the shared encoder stopped answering a fill ({reason}); it continues on this process's own rung");
   }
 }
 
