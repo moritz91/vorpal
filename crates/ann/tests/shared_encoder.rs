@@ -58,6 +58,12 @@ fn clients_share_one_device_encoder_and_fall_back_to_the_cpu() {
   let served = client.embed_query_serving(query).unwrap();
   assert_eq!(served, lone, "the server's vector is its device vector");
 
+  // A client that only ever asks the server never converts the model into its memory.
+  let thin = CodeEncoder::open(&dir).unwrap();
+  assert_eq!(thin.embed_query_serving(query).unwrap(), lone);
+  assert!(!thin.weights_resident(), "a served client holds no converted weights");
+  assert!(client.weights_resident(), "the client that fell back to the CPU did convert");
+
   let queries: Vec<String> = (0..64).map(|i| format!("find handler number {i} for the request router")).collect();
   let threads: Vec<_> = (0..16)
     .map(|t| {

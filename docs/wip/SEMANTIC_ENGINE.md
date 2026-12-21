@@ -603,9 +603,12 @@ or reviewed by that session.
   | CPU (default) | 0 | 112–126 ms |
   | `shared`, one server | +821 MiB (the server) | 7.1–7.5 ms |
 
-  Left: an agent process still maps the model in host memory (≈ 0.5 GB, for its tokenizer,
-  identity and the CPU fallback), and document fills in `__warm-ann` children still open
-  the device for themselves while they run. Tests: `crates/ann/tests/shared_encoder.rs`
+  A client's host memory: an f16 model's weights are converted to f32 at their first use,
+  not at open (shapes are checked from the safetensors table), so a process whose queries
+  the server answers holds the tokenizer and an untouched mapping: 11 MB resident against
+  815 MB for a client that embeds on the CPU, 1.3 GB with its own device. A fallback to the
+  CPU converts them then. Left: document fills in `__warm-ann` children still open the
+  device for themselves while they run. Tests: `crates/ann/tests/shared_encoder.rs`
   (CPU fallback bit for bit, served vectors equal the server's device ones, 16 concurrent
   clients, another model refused), gated on the model and CUDA.
 - **One model per process (done): `CodeEncoder::open_shared`.** Every open index used to
