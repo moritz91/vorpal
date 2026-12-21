@@ -537,6 +537,16 @@ embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on 
   NVRTC; `VORPAL_CUDA_LIB_DIR` names their directory when the system does not. A long-lived
   server can also embed queries there with `VORPAL_QUERY_ENCODER=device`. Embeddings are kept for
   reuse under `~/.vorpal/vectors`, at most 4 GiB (`VORPAL_VECTOR_STORE_MAX_MB`).
+- **Vector search on an NVIDIA GPU (opt-in).** `VORPAL_VECTOR_BACKEND=auto` sends the
+  encoder's vector scan to the GPU through NVIDIA cuVS (exact search, so the same answers)
+  for indexes from 100 000 definitions, where it is measured to pay; `cuvs` sends every
+  index there, `cpu` (the default) none. cuVS is loaded at run time, never needed to build:
+  `VORPAL_CUVS_LIB_DIR` names the directories of `libcuvs_c` and the libraries it needs
+  (for `pip install cuvs-cu13`, the `lib64` folders of `libcuvs`, `librmm`, `libkvikio` and
+  `rapids_logger`). Indexes holding the same rows (agents' copies seeded from one index)
+  share one copy on the device; the process keeps at most 4 GiB there
+  (`VORPAL_CUVS_MAX_MB`). On 515 000 definitions with 16 agents searching at once, a query
+  took 100 ms instead of 272 (`docs/wip/SEMANTIC_ENGINE.md`, milestone 5).
 
 Graded retrieval on three corpora with the bundled labelled query sets (`xtask/labels/`:
 54 / 54 / 55 queries across six classes from exact name to paraphrase; every grade cites a

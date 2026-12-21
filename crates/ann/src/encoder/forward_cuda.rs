@@ -126,6 +126,11 @@ struct Api {
   rtc_ptx_size: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
   rtc_ptx: unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_int,
   rtc_destroy: unsafe extern "C" fn(*mut *mut c_void) -> c_int,
+  /// Machine code for one architecture (NVRTC 11.1 and later): loads on any driver of the
+  /// toolkit's major version, where PTX needs a driver at least as new as NVRTC.
+  rtc_cubin_size: Option<unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int>,
+  rtc_cubin: Option<unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_int>,
+  device_attribute: unsafe extern "C" fn(*mut c_int, c_int, c_int) -> c_int,
   /// The libraries the pointers above live in.
   _libs: [libloading::Library; 4],
   _rtc_builtins: Option<libloading::Library>,
@@ -214,6 +219,10 @@ impl Api {
       rtc_ptx_size: sym!(nvrtc, b"nvrtcGetPTXSize\0"),
       rtc_ptx: sym!(nvrtc, b"nvrtcGetPTX\0"),
       rtc_destroy: sym!(nvrtc, b"nvrtcDestroyProgram\0"),
+      // SAFETY: documented NVRTC signatures; absent before NVRTC 11.1.
+      rtc_cubin_size: unsafe { nvrtc.get(b"nvrtcGetCUBINSize\0") }.ok().map(|f| *f),
+      rtc_cubin: unsafe { nvrtc.get(b"nvrtcGetCUBIN\0") }.ok().map(|f| *f),
+      device_attribute: sym!(cudart, b"cudaDeviceGetAttribute\0"),
       _libs: libs,
       _rtc_builtins: rtc_builtins(),
     })
@@ -229,8 +238,33 @@ impl Api {
     Err(format!("cuda: {what} failed ({code}: {text})"))
   }
 
-  /// Compile [`KERNELS`] to PTX.
-  fn compile(&self) -> Result<Vec<u8>, String> {
+  /// The kernels as a module image for device 0: machine code for its architecture
+  /// when NVRTC can make it, else PTX. An NVRTC newer than the driver makes PTX the
+  /// driver refuses ("unsupported toolchain", as with a CUDA wheel newer than the
+  /// installed driver); machine code from it still loads.
+  fn module_image(&self) -> Result<Vec<u8>, String> {
+    // cudaDevAttrComputeCapabilityMajor / Minor.
+    let (mut major, mut minor): (c_int, c_int) = (0, 0);
+    // SAFETY: plain out-parameter calls on device 0.
+    let known = unsafe { (self.device_attribute)(&mut major, 75, 0) == 0 && (self.device_attribute)(&mut minor, 76, 0) == 0 };
+    if known && major > 0 {
+      if let Ok(cubin) = self.compile(Some(format!("--gpu-architecture=sm_{major}{minor}"))) {
+        return Ok(cubin);
+      }
+    }
+    self.compile(None)
+  }
+
+  /// Compile [`KERNELS`]: to machine code with an `--gpu-architecture=sm_XY` option,
+  /// to PTX without one.
+  fn compile(&self, arch: Option<String>) -> Result<Vec<u8>, String> {
+    let cubin = match (&arch, self.rtc_cubin_size, self.rtc_cubin) {
+      (None, ..) => None,
+      (Some(_), Some(size), Some(get)) => Some((size, get)),
+      (Some(_), ..) => return Err("cuda: NVRTC cannot emit machine code".to_string()),
+    };
+    let arch = arch.map(|a| CString::new(a).expect("no NUL"));
+    let options: Vec<*const c_char> = arch.iter().map(|a| a.as_ptr()).collect();
     let source = CString::new(KERNELS).map_err(|e| format!("kernel source: {e}"))?;
     let mut program: *mut c_void = std::ptr::null_mut();
     // SAFETY: NUL-terminated source and name, no headers; the program is destroyed below.
@@ -249,13 +283,20 @@ impl Api {
     }
     // SAFETY: valid program; every buffer is sized by the matching size query.
     let outcome = unsafe {
-      let status = (self.rtc_compile)(program, 0, std::ptr::null());
+      let status = (self.rtc_compile)(program, options.len() as c_int, options.as_ptr());
       let mut size = 0usize;
       if status != 0 {
         (self.rtc_log_size)(program, &mut size);
         let mut log = vec![0u8; size.max(1)];
         (self.rtc_log)(program, log.as_mut_ptr().cast());
         Err(format!("cuda: kernel compile failed ({status}): {}", String::from_utf8_lossy(&log).trim_end_matches('\0')))
+      } else if let Some((cubin_size, cubin)) = cubin {
+        let sized = cubin_size(program, &mut size);
+        let mut image = vec![0u8; size.max(1)];
+        match sized.max(cubin(program, image.as_mut_ptr().cast())) {
+          0 => Ok(image),
+          code => Err(format!("cuda: nvrtcGetCUBIN failed (status {code})")),
+        }
       } else {
         let sized = (self.rtc_ptx_size)(program, &mut size);
         let mut ptx = vec![0u8; size.max(1)];
@@ -457,10 +498,18 @@ impl CudaEncoder {
     if unsafe { (api.set_math_mode)(blas.handle, CUBLAS_PEDANTIC_MATH) } != 0 {
       return Err("cuda: cublasSetMathMode(PEDANTIC) failed".to_string());
     }
-    let ptx = api.compile()?;
+    let image = api.module_image()?;
     let mut module: *mut c_void = std::ptr::null_mut();
-    // SAFETY: NUL-terminated PTX; `Kernels` unloads the module.
-    api.check(unsafe { (api.module_load)(&mut module, ptx.as_ptr().cast()) }, "cuModuleLoadData")?;
+    // SAFETY: a CUBIN image or NUL-terminated PTX; `Kernels` unloads the module.
+    let mut loaded = unsafe { (api.module_load)(&mut module, image.as_ptr().cast()) };
+    if loaded != 0 {
+      // Machine code the driver refuses: fall back to PTX for the driver to compile.
+      if let Ok(ptx) = api.compile(None) {
+        // SAFETY: as above.
+        loaded = unsafe { (api.module_load)(&mut module, ptx.as_ptr().cast()) };
+      }
+    }
+    api.check(loaded, "cuModuleLoadData")?;
     let mut kernels = Kernels {
       module,
       unload: api.module_unload,

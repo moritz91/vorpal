@@ -1131,6 +1131,9 @@ pub(crate) struct DenseSidecar {
   /// The record's definition population (the `share` sweep point's numerator).
   #[cfg(feature = "bench-internals")]
   population: usize,
+  /// The content key of the f16 rows, for the device cache; computed on the first
+  /// GPU search only.
+  device_key: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl DenseSidecar {
@@ -1158,6 +1161,7 @@ impl DenseSidecar {
       layout,
       #[cfg(feature = "bench-internals")]
       population: read_record(dir).map_or(n, |record| record.population),
+      device_key: std::sync::OnceLock::new(),
     })
   }
 
@@ -1222,6 +1226,18 @@ impl DenseSidecar {
     pool: usize,
     admit: &(dyn Fn(u64) -> bool + Sync),
   ) -> Vec<(u64, f32)> {
+    self.search_scored_on(gpu::wants(self.n), query, pool, admit)
+  }
+
+  /// [`DenseSidecar::search_scored`] with the backend chosen by the caller: `on_gpu`
+  /// tries the device first.
+  fn search_scored_on(
+    &self,
+    on_gpu: bool,
+    query: &[f32],
+    pool: usize,
+    admit: &(dyn Fn(u64) -> bool + Sync),
+  ) -> Vec<(u64, f32)> {
     if query.len() != self.dim || pool == 0 {
       return Vec::new();
     }
@@ -1229,14 +1245,178 @@ impl DenseSidecar {
     let Some((ids, scales, codes, halves)) = self.sections() else {
       return Vec::new();
     };
-    let mut q_codes = vec![0i8; dim];
-    let q_scale = quantize_row(query, &mut q_codes);
     let take = pool.saturating_mul(RESCORE_OVERSAMPLE);
-    let candidates = scan_i8(codes, scales, dim, &q_codes, q_scale, take, |row| admit(ids[row]));
+    let found = if on_gpu { self.device_candidates(ids, halves, query, take, admit) } else { None };
+    let candidates = match found {
+      Some(found) => found,
+      None => {
+        let mut q_codes = vec![0i8; dim];
+        let q_scale = quantize_row(query, &mut q_codes);
+        scan_i8(codes, scales, dim, &q_codes, q_scale, take, |row| admit(ids[row]))
+      }
+    };
     rescore_f16(halves, dim, query, &candidates)
       .into_iter()
       .map(|(row, cosine)| (ids[row], cosine))
       .collect()
+  }
+}
+
+impl DenseSidecar {
+  /// The exact top `take` admitted rows from the GPU; `None` sends the query to the CPU
+  /// scan. A GPU that fails is reported once and the CPU answers from then on.
+  fn device_candidates(
+    &self,
+    ids: &[u64],
+    halves: &[u16],
+    query: &[f32],
+    take: usize,
+    admit: &(dyn Fn(u64) -> bool + Sync),
+  ) -> Option<Vec<(usize, f32)>> {
+    let key = *self.device_key.get_or_init(|| *blake3::hash(bytemuck::cast_slice(halves)).as_bytes());
+    let matrix = gpu::matrix(key, halves, self.dim)?;
+    let mut bits = vec![0u32; self.n.div_ceil(32)];
+    let mut all = true;
+    for (row, &id) in ids.iter().enumerate() {
+      if admit(id) {
+        bits[row / 32] |= 1 << (row % 32);
+      } else {
+        all = false;
+      }
+    }
+    match matrix.search(query, take, (!all).then_some(&bits[..])) {
+      Ok(found) => Some(found),
+      Err(e) => {
+        gpu::fail(&e);
+        None
+      }
+    }
+  }
+}
+
+/// The vector backend: where the dense channel's candidate scan runs.
+///
+/// `VORPAL_VECTOR_BACKEND` = `cpu` (the default: the int8 scan), `cuvs` (exact search on
+/// the GPU through cuVS for every sidecar), or `auto` (the GPU from
+/// [`gpu::AUTO_MIN_ROWS`] rows up, where it is measured to pay). Device matrices are
+/// cached per process by the content of their rows, so every index root holding the
+/// same rows (agents' copies seeded from one root) shares one device copy; the cache
+/// keeps at most `VORPAL_CUVS_MAX_MB` (default 4096) and drops the matrix unused
+/// longest first.
+pub(crate) mod gpu {
+  use std::collections::HashMap;
+  use std::sync::{Arc, Mutex, OnceLock};
+
+  use vorpal_ann::cuvs::DeviceMatrix;
+
+  /// From this many rows `auto` sends a sidecar's scan to the GPU. Measured end to end
+  /// (`examples/agents_bench.rs`, RTX 3080, the query encoder on the same GPU): one agent
+  /// is faster on the GPU from 25 000 rows up, but under 16 agents at once the CPU's
+  /// parallel scan wins up to about 100 000 rows (56 551: 52 against 94 ms per query),
+  /// where they tie (107 883: 97 against 101 ms, p90 139 against 107), and the GPU wins
+  /// beyond (515 629: 272 against 100 ms, 56 against 155 queries a second).
+  pub(crate) const AUTO_MIN_ROWS: usize = 100_000;
+
+  #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+  pub(crate) enum Backend {
+    Cpu,
+    Cuvs,
+    Auto,
+  }
+
+  pub(crate) fn backend() -> Backend {
+    match std::env::var("VORPAL_VECTOR_BACKEND").as_deref() {
+      Ok("cuvs") => Backend::Cuvs,
+      Ok("auto") => Backend::Auto,
+      _ => Backend::Cpu,
+    }
+  }
+
+  static FAILED: OnceLock<String> = OnceLock::new();
+
+  /// Whether a sidecar of `rows` rows should be scanned on the GPU.
+  pub(crate) fn wants(rows: usize) -> bool {
+    let wanted = match backend() {
+      Backend::Cpu => false,
+      Backend::Cuvs => true,
+      Backend::Auto => rows >= AUTO_MIN_ROWS,
+    };
+    wanted && FAILED.get().is_none()
+  }
+
+  /// Report a GPU failure once; the CPU answers for the rest of the process.
+  pub(crate) fn fail(error: &str) {
+    if FAILED.set(error.to_string()).is_ok() {
+      eprintln!("vorpal: vector search on the GPU is off for this process: {error}");
+    }
+  }
+
+  struct Entry {
+    matrix: Arc<DeviceMatrix>,
+    used: u64,
+  }
+
+  #[derive(Default)]
+  struct Cache {
+    entries: HashMap<[u8; 32], Entry>,
+    clock: u64,
+  }
+
+  static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+  fn budget() -> usize {
+    std::env::var("VORPAL_CUVS_MAX_MB")
+      .ok()
+      .and_then(|v| v.parse::<usize>().ok())
+      .unwrap_or(4096)
+      .saturating_mul(1 << 20)
+  }
+
+  /// The device matrix holding `halves`, uploaded on first use.
+  pub(crate) fn matrix(key: [u8; 32], halves: &[u16], dim: usize) -> Option<Arc<DeviceMatrix>> {
+    let cache = CACHE.get_or_init(Default::default);
+    {
+      let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
+      c.clock += 1;
+      let now = c.clock;
+      if let Some(entry) = c.entries.get_mut(&key) {
+        entry.used = now;
+        return Some(entry.matrix.clone());
+      }
+    }
+    if halves.len() * 2 > budget() {
+      return None;
+    }
+    let matrix = match DeviceMatrix::upload(halves, dim) {
+      Ok(m) => Arc::new(m),
+      Err(e) => {
+        fail(&e);
+        return None;
+      }
+    };
+    let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
+    c.clock += 1;
+    let now = c.clock;
+    let entry = c.entries.entry(key).or_insert(Entry { matrix, used: now });
+    entry.used = now;
+    let found = entry.matrix.clone();
+    let budget = budget();
+    while c.entries.values().map(|e| e.matrix.bytes()).sum::<usize>() > budget {
+      let Some(oldest) = c.entries.iter().filter(|(k, _)| **k != key).min_by_key(|(_, e)| e.used).map(|(k, _)| *k) else {
+        break;
+      };
+      c.entries.remove(&oldest);
+    }
+    Some(found)
+  }
+
+  /// Device matrices held and their bytes, for measurements.
+  #[allow(dead_code)]
+  pub(crate) fn held() -> (usize, usize) {
+    CACHE.get().map_or((0, 0), |cache| {
+      let c = cache.lock().unwrap_or_else(|p| p.into_inner());
+      (c.entries.len(), c.entries.values().map(|e| e.matrix.bytes()).sum())
+    })
   }
 }
 
@@ -1346,3 +1526,72 @@ mod surface_tests {
     assert_eq!(body_head(src, (end, end)), "");
   }
 }
+
+#[cfg(test)]
+mod gpu_tests {
+  //! The GPU path against the CPU path on one sidecar. Runs only where cuVS loads
+  //! (`VORPAL_CUVS_LIB_DIR`, an NVIDIA GPU); elsewhere it reports the skip and passes.
+  use super::{DenseSidecar, Rows, quantize_row, row_to_f16, write_sidecar};
+
+  fn unit_rows(n: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
+    let mut s = seed;
+    let mut next = || {
+      s ^= s << 13;
+      s ^= s >> 7;
+      s ^= s << 17;
+      (s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    (0..n)
+      .map(|_| {
+        let row: Vec<f64> = (0..dim).map(|_| next()).collect();
+        let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt();
+        row.iter().map(|v| (v / norm) as f32).collect()
+      })
+      .collect()
+  }
+
+  #[test]
+  fn the_gpu_answers_as_an_exact_cpu_scan_would() {
+    if let Err(e) = vorpal_ann::cuvs::available() {
+      eprintln!("cuVS not available, skipped: {e}");
+      return;
+    }
+    let (n, dim) = (12_000, 768);
+    let mut rows = Rows { ids: Vec::new(), scales: Vec::new(), codes: Vec::new(), halves: Vec::new() };
+    for (i, row) in unit_rows(n, dim, 3).iter().enumerate() {
+      let mut codes = vec![0i8; dim];
+      let mut halves = vec![0u16; dim];
+      rows.scales.push(quantize_row(row, &mut codes));
+      row_to_f16(row, &mut halves);
+      rows.ids.push(1_000 + i as u64);
+      rows.codes.extend(codes);
+      rows.halves.extend(halves);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write_sidecar(dir.path(), 42, dim, &rows).unwrap();
+    let sidecar = DenseSidecar::load(dir.path(), 42).expect("sidecar");
+    let exact = |query: &[f32], admit: &dyn Fn(u64) -> bool| {
+      // Rescoring every admitted row is the exact answer under the rescore's own law.
+      let all: Vec<(usize, f32)> = (0..n).filter(|&r| admit(rows.ids[r])).map(|r| (r, 0.0)).collect();
+      vorpal_ann::dense::rescore_f16(&rows.halves, dim, query, &all)
+    };
+    for (seed, admit) in [(5u64, &(|_: u64| true) as &(dyn Fn(u64) -> bool + Sync)), (6, &|id: u64| id % 5 != 0)] {
+      let query = unit_rows(1, dim, seed).remove(0);
+      let gpu = sidecar.search_scored_on(true, &query, 50, admit);
+      let cpu = sidecar.search_scored_on(false, &query, 50, admit);
+      let want: Vec<(u64, f32)> =
+        exact(&query, &|id| admit(id)).into_iter().take(200).map(|(r, c)| (rows.ids[r], c)).collect();
+      assert_eq!(gpu.len(), 200);
+      // Scores are the host rescore's, bit for bit; the rows are the exact top (a row
+      // may swap with one tied to f16 precision at the cut).
+      for (g, w) in gpu.iter().zip(&want) {
+        assert!(g.0 == w.0 || (g.1 - w.1).abs() < 1e-3, "gpu {g:?} vs exact {w:?}");
+      }
+      assert!(gpu.iter().all(|(id, _)| admit(*id)));
+      // The CPU's int8 scan agrees on the head of the list.
+      let head = |l: &[(u64, f32)]| l.iter().take(10).map(|e| e.0).collect::<Vec<_>>();
+      assert_eq!(head(&gpu), head(&cpu), "top 10, gpu vs cpu");
+    }
+  }
+}
+

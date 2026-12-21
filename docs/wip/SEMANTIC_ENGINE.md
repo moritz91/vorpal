@@ -593,7 +593,50 @@ or reviewed by that session.
 - **Not measured (left, §11):** the `wgpu` rung is still tried before CUDA. Where both open, the CUDA forward
   should be the faster one (no host round trips), but this machine has no `wgpu` adapter to
   measure that on.
-- **cuVS stays deferred** per the decision above; nothing in milestones 6 and 7 so far needs it.
+- **cuVS exact search (built 2026-12-21; the owner revised the deferral: larger projects and
+  many agents' indexes are expected).** `vorpal_ann::cuvs` loads `libcuvs_c` at run time
+  (`VORPAL_CUVS_LIB_DIR`); no build needs CUDA. A sidecar's f16 rows go to the device once,
+  keyed by their content, so agents' copies seeded from one root share one device copy
+  (`VORPAL_CUVS_MAX_MB`, default 4096, least recently used first). A query sends its f16
+  vector and, under a filter, a bitmap of admitted rows; the exact top `4 × pool` comes back
+  and is rescored on the host by the CPU path's own law, so scores and order are the CPU's;
+  only the candidates differ (all of the exact top, against the int8 scan's approximation).
+  Concurrent queries are combined: whoever holds the device answers every queued query in
+  one call. `VORPAL_VECTOR_BACKEND` = `cpu` (default) | `cuvs` | `auto` (from 100 000 rows).
+  Per query, the dense scan alone (`examples/cuvs_crossover.rs`, synthetic rows):
+
+  | rows | 1 at a time, CPU → GPU | 16 at once, CPU → GPU |
+  |---|---|---|
+  | 25 000 | 1.55 → 0.48 ms | 2.58 → 1.07 ms |
+  | 100 000 | 4.81 → 0.73 ms | 23.4 → 3.1 ms |
+  | 250 000 | 10.9 → 1.2 ms | 61.0 → 4.1 ms (p90 189 → 26) |
+
+  End to end (`crates/index/examples/agents_bench.rs`: each agent its own root seeded from
+  one, the production ranking with the encoder, queries embedded on the same GPU; Vorpal
+  itself, then subsets of the Linux kernel), per query p50:
+
+  | dense rows | 1 agent, CPU → GPU | 16 agents, CPU → GPU | 16 agents, queries/s |
+  |---|---|---|---|
+  | 25 530 | 13.4 → 10.4 ms | 34 → 111 ms | 279 → 145 |
+  | 56 551 | 16.2 → 8.9 ms | 52 → 94 ms | 298 → 170 |
+  | 107 883 | 22.9 → 11.2 ms | 97 → 101 ms (p90 139 → 107) | 155 → 158 |
+  | 515 629 | 46.3 → 17.3 ms | 272 → 100 ms (p90 385 → 114) | 56 → 155 |
+
+  **Why 100 000 for `auto`.** Under many agents the GPU path levels off at about 150–170
+  queries a second at every size: the query encoder and cuVS share the device, and a
+  stream of searches slows the encoder's forward about fourfold (2.3 → 8.9 ms with one
+  thread searching without pause, `examples/gpu_contention.rs`; 2.7 ms with a 1 ms pause
+  between searches). The CPU's scan runs on otherwise idle cores and outruns that ceiling
+  until its own cost grows with the rows. Raising the ceiling means one device worker that
+  batches query embeddings and searches together (§4.5's micro-batcher), not built.
+  Measured with cuVS on its own non-blocking stream and a workspace pool; neither changed
+  the ceiling. Tests: `crates/ann/tests/cuvs.rs` (exact top, bitmaps, concurrent callers)
+  and `dense::gpu_tests` (the sidecar's GPU answer against an exact scan and the CPU's
+  head), run where cuVS loads, skipped elsewhere; CI has no GPU.
+- **The CUDA encoder compiles its kernels to machine code (found on the way).** NVRTC made
+  PTX, which a driver older than NVRTC refuses ("unsupported toolchain"): pip's CUDA 13.5
+  libraries next to a 13.1 driver here. Machine code for the device's architecture loads on
+  any driver of the major version; PTX stays the fallback.
 
 ### Milestone 6 — deep knowledge, as narrowed
 
@@ -710,8 +753,10 @@ or reviewed by that session.
 
 ## 11. Left, deferred, dropped (2026-12-20)
 
-- **Deferred by decision:** cuVS (§9) until an index reaches a few hundred thousand
-  definitions; this repository has about 25 000. The encoder runs on the GPU instead.
+- **Built since:** cuVS exact search, opt-in (§10 milestone 5, 2026-12-21). CAGRA stays out:
+  it only pays near a million rows and lost recall there.
+- **Not built:** one device worker batching query embeddings with searches, which would
+  lift the GPU path's ceiling under many agents (§10 milestone 5).
 - **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
   calls through shared global objects in JavaScript, which only one project used
   (`docs/CALL_EVIDENCE.md`).
