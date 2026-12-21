@@ -1310,12 +1310,13 @@ pub(crate) mod gpu {
   use vorpal_ann::cuvs::DeviceMatrix;
 
   /// From this many rows `auto` sends a sidecar's scan to the GPU. Measured end to end
-  /// (`examples/agents_bench.rs`, RTX 3080, the query encoder on the same GPU): one agent
-  /// is faster on the GPU from 25 000 rows up, but under 16 agents at once the CPU's
-  /// parallel scan wins up to about 100 000 rows (56 551: 52 against 94 ms per query),
-  /// where they tie (107 883: 97 against 101 ms, p90 139 against 107), and the GPU wins
-  /// beyond (515 629: 272 against 100 ms, 56 against 155 queries a second).
-  pub(crate) const AUTO_MIN_ROWS: usize = 100_000;
+  /// (`examples/agents_bench.rs`, RTX 3080, the query encoder on the same GPU, both
+  /// sharing it through `vorpal_ann::gpu`): from 25 530 rows the GPU is faster for one
+  /// agent (13.9 against 11.2 ms per query) and ties or wins under 16 agents at once
+  /// (p50 35 against 35 ms, p90 110 against 84, 282 against 339 queries a second); at
+  /// 107 883 rows and beyond it wins clearly. Below, the CPU's scan takes about a
+  /// millisecond and a device copy buys nothing.
+  pub(crate) const AUTO_MIN_ROWS: usize = 25_000;
 
   #[derive(Clone, Copy, PartialEq, Eq, Debug)]
   pub(crate) enum Backend {

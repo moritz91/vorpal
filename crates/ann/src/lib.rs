@@ -20,6 +20,7 @@ pub mod cuvs;
 pub mod dense;
 mod embed;
 pub mod encoder;
+pub mod gpu;
 mod index;
 mod kernels;
 pub mod learned;
