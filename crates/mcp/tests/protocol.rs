@@ -1525,6 +1525,27 @@ fn roots_decode_escaped_native_paths_without_admitting_prefix_siblings() {
   let _ = fs::remove_dir_all(src.parent().unwrap());
 }
 
+/// `graph` relation `related`: a counterpart nothing links, said to be only that.
+#[test]
+fn graph_related_relation_names_an_unlinked_counterpart() {
+  let (src, idx) = temp_tree("graph-related");
+  let body = |name: &str| format!("/// Parses the retry window from the environment, in seconds.\npub fn {name}() -> u64 {{\n    std::env::var(\"RETRY_WINDOW\").ok().and_then(|text| text.parse().ok()).unwrap_or(30)\n}}\n");
+  fs::write(src.join("client.rs"), body("retry_window")).unwrap();
+  fs::write(src.join("server.rs"), body("parse_retry_window")).unwrap();
+  vorpal_index::build_index(&src, &idx).unwrap();
+  vorpal_index::warm_ann_with(&idx, vorpal_index::WarmOptions::default()).unwrap();
+  let mut server = Server::new(idx);
+  let (text, error) = call_tool(&mut server, 1, "graph", json!({"name": "retry_window", "relation": "related", "format": "text"}));
+  assert!(!error && text.contains("~related~ parse_retry_window") && text.contains("not linked"), "{text}");
+  let response = request(&mut server, 2, "tools/call", json!({
+    "name": "graph", "arguments": {"name": "retry_window", "relation": "related"}
+  }));
+  let records = response["result"]["structuredContent"]["records"].as_array().unwrap();
+  assert!(records.len() == 1 && records[0]["words"].as_u64().unwrap() >= 20, "{records:?}");
+  drop(server);
+  let _ = fs::remove_dir_all(src.parent().unwrap());
+}
+
 /// `graph` relation `tests`: the tests that reach a symbol through its callers, nearest first.
 #[test]
 fn graph_tests_relation_names_the_tests_that_reach_a_symbol() {

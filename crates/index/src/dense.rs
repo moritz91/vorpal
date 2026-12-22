@@ -1192,6 +1192,14 @@ impl DenseSidecar {
     Some((ids, scales, codes, halves))
   }
 
+  /// The stored vector of a node, `None` where it has no row.
+  pub(crate) fn vector(&self, id: u64) -> Option<Vec<f32>> {
+    let (ids, _, _, halves) = self.sections()?;
+    let row = ids.iter().position(|&row_id| row_id == id)?;
+    let halves = &halves[row * self.dim..(row + 1) * self.dim];
+    Some(halves.iter().map(|&half| vorpal_ann::encoder::f16_bits_to_f32(half)).collect())
+  }
+
   /// The channel's ranked node ids for a fixed-order query embedding: int8 scan
   /// over `admit`ted rows to `RESCORE_OVERSAMPLE × pool`, f16 rescore, top `pool`.
   /// Serving cuts through [`DenseSidecar::search_scored`]; the bench-internals dense

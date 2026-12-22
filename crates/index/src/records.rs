@@ -3345,3 +3345,56 @@ pub fn tests_records(kg: &Kg, target: &GraphTarget, max_depth: u8, limit: usize)
       .collect(),
   ))
 }
+
+/// One definition that resembles the asked one, though nothing links them ([`crate::related`]).
+#[derive(Serialize, Debug)]
+pub struct ResemblingRecord {
+  #[serde(flatten)]
+  pub node: NodeRecord,
+  /// Agreement in words: its BM25 score as a share of the asked definition's own, in percent.
+  pub words: u8,
+  /// Agreement in meaning: cosine of the two vectors in percent, where they rank it high too.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub meaning: Option<i8>,
+}
+
+/// The definitions of other files that most resemble `target` ([`crate::Searcher::related`]), its
+/// near-clones among them, best first. An error where it can't be told: "nothing resembles it" would be a guess.
+pub fn resembling_records(
+  index_dir: &std::path::Path,
+  target: &GraphTarget,
+  limit: usize,
+) -> Result<Selected<ResemblingRecord>, String> {
+  let searcher = crate::cached_searcher(index_dir).map_err(|err| err.to_string())?;
+  let kg: &Kg = &searcher.kg;
+  let matches = resolve_target(kg, target).map_err(|err| err.to_string())?;
+  if matches.is_empty() {
+    return Ok(Selected::NoMatch);
+  }
+  if matches.len() > 1 && !target.merge_all {
+    return Ok(Selected::Ambiguous(matches.iter().filter_map(|&id| node_record(kg, id)).collect()));
+  }
+  let mut found = Vec::new();
+  for &id in &matches {
+    let Some(hits) = searcher.related(id, limit, true) else {
+      return Err("can't tell yet: the index has no definition-text tier (the warm builds it), or the file changed since it was indexed; ask again shortly".to_string());
+    };
+    found.extend(hits);
+  }
+  let percent = |share: f32| (share * 100.0).round();
+  let mut seen: std::collections::HashSet<u64> = matches.iter().map(|id| id.raw()).collect();
+  Ok(Selected::Hits(
+    found
+      .into_iter()
+      .filter(|hit| seen.insert(hit.id))
+      .take(limit)
+      .filter_map(|hit| {
+        Some(ResemblingRecord {
+          node: node_record(kg, NodeId::new(hit.id))?,
+          words: percent(hit.words).clamp(0.0, 100.0) as u8,
+          meaning: hit.meaning.map(|cosine| percent(cosine) as i8),
+        })
+      })
+      .collect(),
+  ))
+}

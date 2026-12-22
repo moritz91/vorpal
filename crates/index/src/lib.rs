@@ -34,6 +34,7 @@ pub mod callsite;
 pub mod trigrams;
 pub mod scope;
 pub mod tests_for;
+pub mod related;
 pub use scope::{PathScope, ScopeSpec, default_layout_root};
 
 use std::collections::{HashMap, HashSet};
@@ -5456,6 +5457,9 @@ pub struct Searcher {
   /// The definition-text lexical tier (`textpostings.rs`, the `bm25text` channel) —
   /// present only when fresh for this generation; absent → the channel is left out.
   text: Option<textpostings::TextPostings>,
+  /// The same tier where the warm wrote it after this handle was opened: for [`related`] only,
+  /// search keeps the channels it was opened with.
+  late_text: OnceLock<textpostings::TextPostings>,
 }
 
 impl Searcher {
@@ -5528,6 +5532,7 @@ impl Searcher {
       dense_eligible,
       exact_only: false,
       text,
+      late_text: OnceLock::new(),
     })
   }
 
@@ -5579,6 +5584,7 @@ impl Searcher {
       dense_eligible,
       exact_only: true,
       text,
+      late_text: OnceLock::new(),
     })
   }
 
