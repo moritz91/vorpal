@@ -252,14 +252,15 @@ fn a_file_that_only_exports_declarations_is_a_module() {
 }
 
 #[test]
-fn a_name_a_page_imports_from_two_sources_binds_to_neither() {
+fn each_script_of_a_page_binds_a_name_to_its_own_import() {
   let got = calls("page", &[
     ("a.js", "export function read() {}\nexport function only() {}\n"),
     ("b.js", "export function read() {}\n"),
     ("page.html", "<html><body>\n<script type=\"module\">\nimport { read, only } from './a.js';\nread(); only();\n</script>\n<script type=\"module\">\nimport { read } from './b.js';\nread();\n</script>\n</body></html>\n"),
   ]);
   // Each script is its own module: `read` means a.js's in one and b.js's in the other.
-  assert!(!got.iter().any(|c| c.0 == "page.html" && c.1 == "read"), "{got:#?}");
+  assert!(got.contains(&bound("page.html", "read", "a.js")), "{got:#?}");
+  assert!(got.contains(&bound("page.html", "read", "b.js")), "{got:#?}");
   // A name only one script imports still binds.
   assert!(got.contains(&bound("page.html", "only", "a.js")), "{got:#?}");
 }

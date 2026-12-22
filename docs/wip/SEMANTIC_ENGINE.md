@@ -823,5 +823,5 @@ or reviewed by that session.
 - **Known limits, addressed 2026-12-22 (`docs/CALL_EVIDENCE.md`):** tracked files a `.gitignore`
   excludes are indexed (zod +10,017 call links); ES files that only export are modules; other
   macros' arguments parse when they are expressions; a name an HTML page's scripts import from
-  two sources binds to neither, not to the last (each script as its own module is not built).
+  two sources binds in each script to that script's import.
   Names a dynamic `import()` binds are imports since 2026-12-22 (Vite +11 call links, zod +28).

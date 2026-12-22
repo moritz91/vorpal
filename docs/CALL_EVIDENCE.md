@@ -250,8 +250,14 @@ program cannot tell which. In a real module two imports of one name are a syntax
 `require`, two functions may each take the name from another module. Vite's optimize-deps page
 lost 8 links (`read`, `callItself`, `callPeerDep`, each imported from two packages); each had been
 right for one script and wrong for the other. A name only one script of the page imports binds
-as before. Binding each script through its own imports would need the script's place in every
-reference, which the pages measured here would not repay.
+as before.
+
+Since later that day each script binds such a name through its own imports: at extraction, a
+name two scripts of an HTML page import from different sources takes a local name of each
+script's own (`read#1`, `read#2`) in those scripts' imports and in their bare calls and
+qualifiers of it, so a call finds its script's import. Names imported once, or from one source,
+are untouched. The 8 links came back, each to its own script's package; nothing else changed in
+the projects measured. The two-sources rule still covers `require`s in separate functions.
 
 ## Rust: a crate's name and grouped `use` lists (2026-12-19)
 
