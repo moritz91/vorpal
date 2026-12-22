@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 11;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 12;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3156,6 +3156,14 @@ fn emit_local_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pen
     }
     return;
   }
+  // `export function f() {}` is `function f() {}` and `export { f }`; this is also what makes a
+  // file that only exports declarations a module.
+  if let Some(declaration) = node.field("declaration") {
+    for name in declared_names(&declaration) {
+      push(name.clone(), name);
+    }
+    return;
+  }
   for list in node.children().filter(|c| c.kind() == "export_clause") {
     for specifier in list.children().filter(|c| c.kind() == "export_specifier") {
       if let Some(name) = specifier.field("name") {
@@ -3164,6 +3172,20 @@ fn emit_local_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pen
       }
     }
   }
+}
+
+/// The names an exported declaration binds: a function's, class's, interface's, type's, enum's
+/// or namespace's name, or each plain name of `const a = …, b = …` (a destructuring pattern's
+/// names are not followed).
+fn declared_names<'t>(declaration: &SgNode<'t>) -> Vec<Cow<'t, str>> {
+  if let Some(name) = declaration.field("name") {
+    return vec![name.text()];
+  }
+  declaration
+    .children()
+    .filter(|c| c.kind() == "variable_declarator")
+    .filter_map(|d| d.field("name").filter(|n| n.kind() == "identifier").map(|n| n.text()))
+    .collect()
 }
 
 /// One import reference per name a JavaScript or TypeScript module statement takes from its
@@ -3612,13 +3634,23 @@ fn callee_name<'t>(node: &SgNode<'t>) -> Option<Cow<'t, str>> {
 
 /// Rust macros whose arguments are ordinary expressions, so a call written in them is a call:
 /// `assert_eq!(f(x), 1)`. The grammar gives every macro's arguments as unparsed tokens; these
-/// are parsed again as expressions ([`rust_macro_args`]). A user macro's arguments can be
-/// anything (patterns, types, its own syntax) and stay unparsed. `matches!`'s pattern parses as a
-/// pattern.
+/// are parsed again as expressions ([`rust_macro_args`]). `matches!`'s pattern parses as a
+/// pattern. Any other macro (`macro_rules!` of the tree, a crate's `info!` or `bail!`) is parsed the
+/// same way when its `(…)` or `[…]` arguments parse as expressions without an error, except
+/// [`RUST_TOKEN_MACROS`].
 const RUST_EXPRESSION_MACROS: &[&str] = &[
   "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "format",
   "format_args", "print", "println", "eprint", "eprintln", "write", "writeln", "panic", "dbg", "vec",
   "todo", "unimplemented", "unreachable", "matches",
+];
+
+/// Macros whose arguments read as expressions but are not evaluated where written: a `cfg`
+/// predicate (`cfg!(any(unix))` calls no `any`), text of tokens (`stringify!`), and code quoted to
+/// be generated elsewhere (`quote!`).
+const RUST_TOKEN_MACROS: &[&str] = &[
+  "cfg", "stringify", "concat_idents", "include", "include_str", "include_bytes", "env", "option_env",
+  "compile_error", "asm", "global_asm", "naked_asm", "quote", "quote_spanned", "parse_quote",
+  "parse_quote_spanned", "macro_rules",
 ];
 
 /// The byte offset of the first comma outside brackets, strings and character literals.
@@ -3662,7 +3694,8 @@ pub(crate) struct MacroArgs {
   pub(crate) at: usize,
 }
 
-/// The arguments of every expression macro under `root` ([`RUST_EXPRESSION_MACROS`]), nested ones
+/// The arguments of every expression macro under `root` ([`RUST_EXPRESSION_MACROS`], and any
+/// other macro whose arguments parse as expressions), nested ones
 /// (`assert_eq!(format!(…), …)`) included, each parsed as expressions in a wrapper function:
 /// `vec![…]` as an array (`[x; n]`), `matches!` as a `match`, the others as a call's arguments.
 pub(crate) fn rust_macro_args(root: SgNode<'_>) -> Vec<MacroArgs> {
@@ -3680,7 +3713,8 @@ fn collect_macro_args(root: SgNode<'_>, delta: i64, depth: u8, out: &mut Vec<Mac
       continue;
     }
     let Some(name) = node.field("macro").and_then(|m| callee_name(&m)) else { continue };
-    if !RUST_EXPRESSION_MACROS.contains(&name.as_ref()) {
+    let known = RUST_EXPRESSION_MACROS.contains(&name.as_ref());
+    if !known && RUST_TOKEN_MACROS.contains(&name.as_ref()) {
       continue;
     }
     let Some(tokens) = node.children().find(|c| c.kind() == "token_tree") else { continue };
@@ -3704,6 +3738,10 @@ fn collect_macro_args(root: SgNode<'_>, delta: i64, depth: u8, out: &mut Vec<Mac
     };
     let wrapper = format!("{prefix}{inner}{suffix}");
     let parsed = vorpal_core::tree_sitter::LanguageExt::grep(&SgLang::Builtin(vorpal_language::SupportLang::Rust), &wrapper);
+    // Another macro's arguments are its own syntax unless they parse as expressions.
+    if !known && parsed.root().has_error() {
+      continue;
+    }
     let inner_start = tokens.range().start as i64 + 1;
     let at = inner_start + delta;
     let delta = at - prefix.len() as i64;

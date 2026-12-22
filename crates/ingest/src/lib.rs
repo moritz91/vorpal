@@ -26,6 +26,7 @@ pub mod cpp_macro_compiler_audit;
 mod tree_cache;
 mod walk_reuse;
 mod manifest;
+pub mod tracked;
 mod outline_extractor;
 mod packages;
 pub mod refspec_config;

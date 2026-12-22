@@ -164,9 +164,17 @@ Names a file takes from a package by `require` (`const { render } = require('pre
 are its imports as `import { render } from 'preact/compat'` makes them (2026-12-18): on the same
 projects, 5 calls changed, 3 to the right definition (Preact's `render`, `hydrate`, `useMemo`)
 and 2 to a wrong one (`resolve` of `node:path` guessed in the tree, as an `import` of it is).
-Not seen as a module: a file that only exports declarations (`export function f`), with no
-import, require or export list; about 75 guesses in these projects come from such files, most
-of them to declarations' functions, which the rule keeps anyway.
+A file that only exports declarations (`export function f`, `export const g = …`, `export class
+C`), with no import, require or export list, is a module too (2026-12-22): each such export reads
+as the declaration plus `export { f }`. A module's own exports no longer draw an import edge from
+the file to its definition (`export { f }` did): they bind importers' names and import nothing, and
+the edge counted toward the definition's in-degree, which ranking uses. On the projects below, against the commit before (with the
+three changes of that day measured together): Svelte lost 17 call links and Vite 14, all but four
+of them wrong (props and callbacks such as `callback`, `fn`, `increment` reaching another sample's
+function; `log` in Vite's HMR fixtures reaching an HTML page's helper). The four right ones were
+calls of names a dynamic `import()` destructures (`const [{ stuckModuleExport }] = await
+Promise.all([import('./stuck-module')])`), which is not an import Vorpal reads. zod lost 3 wrong
+guesses.
 
 ## Not followed: functions stored in a shared global object (2026-12-19)
 
@@ -205,7 +213,17 @@ Measured on the same projects, against the commit before: Svelte gained 647 call
 Loom and the game project are unchanged (zod's specifiers already matched its folders); none was
 lost, and no definition's id changed. Wrong in the sample: an HTML page whose separate
 `<script type="module">` blocks import the same name from two packages; a page's scripts are one
-module to Vorpal, so the last import of the name wins (Vite's `read()`, twice).
+module to Vorpal, so the last import of the name won (Vite's `read()`, twice).
+
+Since 2026-12-22 a JavaScript or TypeScript file that imports one name from two sources binds
+that name to neither, which fixes this case: each script of a page is its own module, so a call
+means one source or the other depending on its script, and the parse of a page's scripts as one
+program cannot tell which. In a real module two imports of one name are a syntax error; with
+`require`, two functions may each take the name from another module. Vite's optimize-deps page
+lost 8 links (`read`, `callItself`, `callPeerDep`, each imported from two packages); each had been
+right for one script and wrong for the other. A name only one script of the page imports binds
+as before. Binding each script through its own imports would need the script's place in every
+reference, which the pages measured here would not repay.
 
 ## Rust: a crate's name and grouped `use` lists (2026-12-19)
 
@@ -238,8 +256,17 @@ none of the code it tests. The arguments of the standard macros whose arguments 
 like any other, at their places in the file. `matches!(expr, pattern if guard)` parses as
 `match expr { pattern if guard => () }`, so the expression and the guard call and the pattern
 matches (its variants are no calls): this repository +51 call links, vcs-lab +90, Loom +16
-(2026-12-19, later the same day). User macros (`macro_rules!`) stay unparsed: their arguments
-needn't be expressions.
+(2026-12-19, later the same day).
+
+Any other macro's `(…)` or `[…]` arguments, `macro_rules!` of the tree and a crate's (`info!`,
+`bail!`, `ensure!`) alike, parse the same way when they parse as expressions without an error
+(2026-12-22). A macro with its own syntax (`route!(GET / => handler())`) fails that parse and stays
+unparsed. Excepted are macros whose arguments read as expressions but are not evaluated where
+written: `cfg!` (`cfg!(any(unix))` calls no `any`), `stringify!`, `include!` and the like, and
+`quote!` with its kin, whose code runs where it is generated. Braced invocations (`name! { … }`)
+are items more often than expressions and stay unparsed. On this repository's frozen copy +12 call
+links (`describe(&other)` in a crate's `bail!`, `RemoteError::Fatal(…)`), Loom's daemon +37, vcs-lab
+none; none lost or moved.
 
 Tuple variants used as constructors (`Merge::Conflicts(c)`) were already linked; what looked
 unlinked in a text search were patterns (`Cell::Text(t) => …`, `if let`, `matches!`'s pattern),
@@ -252,14 +279,25 @@ sample of new links was right, method calls typed through their receivers includ
 repository's integration tests, which mostly call the code outside assertions) a right test is
 named within 3 calls for 57% of the functions tests execute, 54% before.
 
-## Not indexed: tracked files a `.gitignore` pattern matches (2026-12-19)
+## Tracked files a `.gitignore` pattern matches (2026-12-19, indexed since 2026-12-22)
 
-Vorpal skips every file a `.gitignore` pattern matches, also one git still tracks (git ignores
+Vorpal skipped every file a `.gitignore` pattern matches, also one git still tracks (git ignores
 only untracked files). That is rare, but it can hide a file links depend on: zod's
-`packages/zod/.gitignore` lists `**/package.json`, so its tracked manifest isn't read and the 1,353
-calls of its v3 tests and sources through `zod/v3` (`z.string()`) stay unlinked. Across Express,
-ESLint, Mocha, Preact, Svelte, Vite, zod, Loom, vcs-lab and this repository, four tracked files
-match a pattern (zod's manifest, Mocha's `bin/mocha.js`, two Vite fixtures under a committed
-`node_modules`). Indexing them would mean asking git which files are tracked on every build and
-in every watcher, and trees that are not git repositories (Loom's agent copies) would differ; it
-is left as is.
+`packages/zod/.gitignore` lists `**/package.json`, so its tracked manifest wasn't read and the
+calls of its tests and sources through `zod/v3` and `zod/v4` (`z.string()`) stayed unlinked.
+Across Express, ESLint, Mocha, Preact, Svelte, Vite, zod, Loom, vcs-lab and this repository, four
+tracked files match a pattern (zod's manifest, Mocha's `bin/mocha.js`, two Vite fixtures under a
+committed `node_modules`).
+
+Since 2026-12-22 every file git tracks is indexed whether or not a pattern matches it, except in a
+hidden directory, which the walk never enters. The list comes from the repository's index file
+(`.git/index`, versions 2 to 4, read directly: no git process, no library; a linked worktree's
+`.git` file is followed). The file watcher counts edits to such files too; a file tracked after
+the daemon started is seen at its next full scan. A tree that is not a git repository (Loom's agent
+copies) has no such list, so there the walk alone decides, as before, and an agent's copy may lack
+a file its repository indexes.
+
+Measured against the commit before: zod +10,017 call links and 122 moved, nearly all to the right
+definition (`z.string()` in the v3 tests to `stringType` of `v3/types.ts`; `z.null()` and
+`z.undefined()` from a test helper `Mocker.ts`, a wrong guess, to `nullType` and `_null`); Mocha +18
+(`bin/mocha.js`'s calls); the others are unchanged.
