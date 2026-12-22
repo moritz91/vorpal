@@ -513,12 +513,14 @@ already answered with, so an empty list before a rename means nothing was missed
 ```
 vorpal search "socket buffer alloc" -k 10 --index <index-dir>
 echo "semanticTier: learned" >> vorpalconfig.yml # train a ranking model on this corpus at the next index
-vorpal enable semantic-f16                       # install the 274 MB neural encoder (or semantic-f32, 547 MB)
+vorpal enable semantic-f16                       # install the 274 MB neural encoder (or semantic-f32, 547 MB); on once installed
 vorpal tune --queries my-queries.txt             # measure every tier on your queries; enable what wins
 ```
 
 Out of the box, search fuses exact and token name matching, hashed name/signature/path
 embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on top:
+the learned tier, and the neural encoder, which is on wherever it is installed
+(`vorpal disable` turns it off; nothing is downloaded without `vorpal enable`):
 
 - **Learned tier.** A ranking model trained from your own corpus while the index warms.
   No download. It improves results on every corpus we measure, mostly as recall. Select
@@ -537,7 +539,9 @@ embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on 
   NVRTC; `VORPAL_CUDA_LIB_DIR` names their directory when the system does not. A long-lived
   server can also embed queries there with `VORPAL_QUERY_ENCODER=device`. Where several
   processes search at once (agents, each with its own `vorpal mcp`), run `vorpal
-  serve-encoder` once and give them `VORPAL_QUERY_ENCODER=shared`: the model sits on the GPU
+  serve-encoder` once: every Vorpal process with the same `VORPAL_HOME` uses it while it
+  answers and the CPU otherwise (`VORPAL_QUERY_ENCODER=shared` says so on stderr when it
+  falls back, `cpu` never asks). The model sits on the GPU
   once and their queries are embedded together (six agents: 0.8 GB of device memory instead
   of 4.9, 7 ms a query instead of 18 each on their own device or about 115 on the CPU);
   their background index fills send their batches there too. A process whose server is

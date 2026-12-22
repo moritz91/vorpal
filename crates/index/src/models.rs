@@ -12,7 +12,8 @@
 //! (models overridable wholesale via `$VORPAL_MODELS_DIR`) and the GLOBAL enable
 //! file `encoder.dir` — the fallback every `Searcher` consults when an index root
 //! has no selection of its own (per-index `encoder.dir`/`encoderDir` always
-//! wins). The f16 variant halves download-adjacent disk by converting the
+//! wins). Without that file an installed model is selected (ON by default once
+//! installed); `vorpal disable` writes `off`. The f16 variant halves download-adjacent disk by converting the
 //! VERIFIED f32 weights locally (IEEE 754 round-to-nearest-even, in
 //! `vorpal_ann::encoder`); the loader upconverts at open, so f16 currently trades
 //! ~547 MB of anonymous RSS while a handle is live for the halved footprint —
@@ -49,16 +50,43 @@ pub fn global_selection_path() -> Result<PathBuf, String> {
   Ok(vorpal_home()?.join("encoder.dir"))
 }
 
-/// Read the global enable, if any (same trim/empty rules as the per-index file).
+/// The global selection: the model `encoder.dir` names, none when it says `off`
+/// (`vorpal disable`), and with no file the installed model, if any (f32 before f16):
+/// an installed encoder is ON by default. Nothing is ever downloaded here.
 pub(crate) fn global_encoder_selection() -> Option<PathBuf> {
-  let path = global_selection_path().ok()?;
-  let text = std::fs::read_to_string(path).ok()?;
-  let trimmed = text.trim();
-  if trimmed.is_empty() {
-    None
-  } else {
-    Some(PathBuf::from(trimmed))
+  match global_file() {
+    GlobalFile::Model(dir) => Some(dir),
+    GlobalFile::Off => None,
+    GlobalFile::Absent => installed_model(),
   }
+}
+
+enum GlobalFile {
+  Absent,
+  Off,
+  Model(PathBuf),
+}
+
+/// What `encoder.dir` says (same trim rules as the per-index file; empty = absent).
+fn global_file() -> GlobalFile {
+  let Some(text) = global_selection_path().ok().and_then(|path| std::fs::read_to_string(path).ok()) else {
+    return GlobalFile::Absent;
+  };
+  match text.trim() {
+    "" => GlobalFile::Absent,
+    "off" => GlobalFile::Off,
+    dir => GlobalFile::Model(PathBuf::from(dir)),
+  }
+}
+
+/// The installed CodeRankEmbed under the models root, f32 first: a directory with its
+/// weights and tokenizer (the installer renames each file into place only once verified).
+pub fn installed_model() -> Option<PathBuf> {
+  let root = models_root().ok()?;
+  ["coderankembed-f32", "coderankembed-f16"]
+    .into_iter()
+    .map(|name| root.join(name))
+    .find(|dir| dir.join("model.safetensors").is_file() && dir.join("tokenizer.json").is_file())
 }
 
 /// Serve query embeddings to the machine's other Vorpal processes
@@ -103,15 +131,22 @@ pub fn enable_global(model_dir: &Path) -> Result<PathBuf, String> {
   Ok(path)
 }
 
-/// Remove the global enable (per-index selections are untouched). `Ok(false)`
-/// when nothing was enabled.
+/// Turn the global encoder off: `encoder.dir` = `off`, which also shadows the
+/// installed-model default (per-index selections are untouched). `Ok(false)` when
+/// nothing was on.
 pub fn disable_global() -> Result<bool, String> {
+  let was_on = global_encoder_selection().is_some();
   let path = global_selection_path()?;
-  match std::fs::remove_file(&path) {
-    Ok(()) => Ok(true),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-    Err(error) => Err(format!("removing {}: {error}", path.display())),
+  if !was_on && !path.exists() {
+    return Ok(false);
   }
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
+  }
+  let tmp = path.with_extension("dir.tmp");
+  std::fs::write(&tmp, "off\n").map_err(|e| format!("writing {}: {e}", tmp.display()))?;
+  std::fs::rename(&tmp, &path).map_err(|e| format!("writing {}: {e}", path.display()))?;
+  Ok(was_on)
 }
 
 #[cfg(feature = "model-install")]
@@ -334,8 +369,8 @@ pub enum DisableOutcome {
   EnabledElsewhere(std::path::PathBuf),
 }
 
-/// Variant-checked disable: remove the global enable IFF it points at this
-/// variant's install directory. A mismatch is stated and left untouched — the
+/// Variant-checked disable: turn the global encoder off IFF the selection in force
+/// (explicit, or the installed-model default) is this variant's install directory. A mismatch is stated and left untouched — the
 /// symmetric partner of `vorpal enable <option>`.
 #[cfg(feature = "model-install")]
 pub fn disable_variant(variant: ModelVariant) -> Result<DisableOutcome, String> {

@@ -1,8 +1,8 @@
 //! `vorpal enable <option>` / `vorpal disable <option>` — install/enable and
 //! disable the advanced semantic embedder (semantic-tier Stage 6). Enable is the
 //! ONLY path that downloads model weights, always explicit, always
-//! checksum-pinned; disable removes the global enable for exactly the named
-//! variant (weights stay installed, per-index `encoderDir` selections are
+//! checksum-pinned. An installed model is on by default; disable turns the global
+//! encoder off for exactly the named variant (weights stay installed, per-index `encoderDir` selections are
 //! untouched and always win).
 
 use std::process::ExitCode;

@@ -590,21 +590,25 @@ impl CodeEncoder {
           return row;
         }
       }
-      Mode::Shared => match shared::ask(self.identity, query) {
-        Ok(row) if row.len() == self.dim => return Ok(row),
-        Ok(row) => note_shared_fallback(&format!("a {}-wide vector for a {}-wide model", row.len(), self.dim)),
-        Err(reason) => note_shared_fallback(&reason),
-      },
+      Mode::Shared | Mode::Auto => {
+        let explicit = query_mode() == Mode::Shared;
+        match shared::ask(self.identity, query) {
+          Ok(row) if row.len() == self.dim => return Ok(row),
+          Ok(row) if explicit => note_shared_fallback(&format!("a {}-wide vector for a {}-wide model", row.len(), self.dim)),
+          Err(reason) if explicit => note_shared_fallback(&reason),
+          _ => {}
+        }
+      }
       Mode::Cpu => {}
     }
     self.embed_query(query)
   }
 
-  /// Where this handle's document fills compute ([`DocSide`]): with
-  /// `VORPAL_QUERY_ENCODER=shared`, the shared server if it answers now (asked for its
-  /// label, nothing embedded), else this handle's own rung.
+  /// Where this handle's document fills compute ([`DocSide`]): unless
+  /// `VORPAL_QUERY_ENCODER` is `cpu` or `device`, the shared server if it answers now
+  /// (asked for its label, nothing embedded), else this handle's own rung.
   pub fn doc_side(&self) -> DocSide<'_> {
-    let server = (query_mode() == Mode::Shared)
+    let server = matches!(query_mode(), Mode::Shared | Mode::Auto)
       .then(|| shared::ask_documents(self.identity, &[]).ok().map(|answer| answer.label))
       .flatten();
     DocSide { encoder: self, server: Mutex::new(server) }
@@ -631,9 +635,15 @@ impl CodeEncoder {
 /// `VORPAL_QUERY_ENCODER`, read once per process (see [`CodeEncoder::embed_query_serving`]).
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+  /// `cpu`: always this process's fixed-order CPU path.
   Cpu,
+  /// `device`: this process's own CUDA rung.
   Device,
+  /// `shared`: the shared server, a fallback said once on stderr.
   Shared,
+  /// Unset (the default): the shared server when one answers at the socket path, else
+  /// the CPU path, silently: a machine without a server behaves as `cpu`.
+  Auto,
 }
 
 fn query_mode() -> Mode {
@@ -641,7 +651,8 @@ fn query_mode() -> Mode {
   *MODE.get_or_init(|| match std::env::var("VORPAL_QUERY_ENCODER").as_deref() {
     Ok("device") => Mode::Device,
     Ok("shared") => Mode::Shared,
-    _ => Mode::Cpu,
+    Ok("cpu") => Mode::Cpu,
+    _ => Mode::Auto,
   })
 }
 
