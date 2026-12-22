@@ -16,3 +16,8 @@ rustflags = ["-C", "target-feature=-crt-static"]
 
 [alias]
 xtask = "run --manifest-path ./xtask/Cargo.toml --"
+
+# No `cargo test` or `cargo run` of the `vorpal` binary downloads the semantic model on its
+# own (crates/index/src/autoinstall.rs); an installed binary is unaffected.
+[env]
+VORPAL_AUTO_DOWNLOAD = "0"

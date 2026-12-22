@@ -2709,6 +2709,11 @@ fn coherent_persisted_embedder(index_dir: &Path, current_stamp: u64) -> Option<A
 /// `vorpal enable` and the SDK install APIs.
 pub mod models;
 
+/// Automatic model download for the `vorpal` binary: the pinned weights fetched in a detached
+/// child when the encoder is wanted and none is installed or selected (see the module).
+#[cfg(feature = "model-install")]
+pub mod autoinstall;
+
 /// Programmatic tune — the `vorpal tune` core shared by the CLI and the SDK
 /// bindings: paired one-search measurements, the verdict rule, the switch writes.
 pub mod tune;

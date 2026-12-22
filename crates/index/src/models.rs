@@ -1,10 +1,12 @@
 //! Optional-model packaging (semantic-tier Stage 6).
 //!
 //! The advanced embedder's weights NEVER ship inside release artifacts (547 MB f32
-//! against npm/PyPI budgets) and are NEVER fetched implicitly: the checksum-pinned
-//! installer below — `vorpal enable semantic-f32|semantic-f16` and the SDK install
-//! APIs — is the one EXPLICIT download path, and it lives behind the
-//! `model-install` feature so network machinery stays out of every other build.
+//! against npm/PyPI budgets). The checksum-pinned installer below — `vorpal enable
+//! semantic-f32|semantic-f16` and the SDK install APIs — lives behind the
+//! `model-install` feature so network machinery stays out of every other build. The
+//! `vorpal` binary also runs it on its own, in the background, when the encoder is
+//! wanted and none is installed or selected ([`crate::autoinstall`], with its opt-outs);
+//! libraries, bindings and embedding hosts never download unasked.
 //! The ENABLE half (paths, the global enable file, its reader) is always
 //! available: any consumer honors an enable that a feature-full tool wrote.
 //!
@@ -52,8 +54,19 @@ pub fn global_selection_path() -> Result<PathBuf, String> {
 
 /// The global selection: the model `encoder.dir` names, none when it says `off`
 /// (`vorpal disable`), and with no file the installed model, if any (f32 before f16):
-/// an installed encoder is ON by default. Nothing is ever downloaded here.
+/// an installed encoder is ON by default. With neither, the `vorpal` binary starts the
+/// background download ([`crate::autoinstall`]); this call never waits for it.
 pub(crate) fn global_encoder_selection() -> Option<PathBuf> {
+  let selection = current_selection();
+  #[cfg(feature = "model-install")]
+  if selection.is_none() {
+    crate::autoinstall::maybe_spawn();
+  }
+  selection
+}
+
+/// [`global_encoder_selection`] without its side effect.
+fn current_selection() -> Option<PathBuf> {
   match global_file() {
     GlobalFile::Model(dir) => Some(dir),
     GlobalFile::Off => None,
@@ -132,13 +145,13 @@ pub fn enable_global(model_dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Turn the global encoder off: `encoder.dir` = `off`, which also shadows the
-/// installed-model default (per-index selections are untouched). `Ok(false)` when
-/// nothing was on.
+/// installed-model default and holds off the automatic download (per-index selections
+/// are untouched). Returns whether it was on.
 pub fn disable_global() -> Result<bool, String> {
-  let was_on = global_encoder_selection().is_some();
+  let was_on = current_selection().is_some();
   let path = global_selection_path()?;
-  if !was_on && !path.exists() {
-    return Ok(false);
+  if matches!(global_file(), GlobalFile::Off) {
+    return Ok(was_on);
   }
   if let Some(parent) = path.parent() {
     std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
@@ -209,7 +222,7 @@ mod install_impl {
       }
     }
 
-    pub(super) fn directory(self) -> &'static str {
+    pub fn directory(self) -> &'static str {
       match self {
         ModelVariant::F32 => "coderankembed-f32",
         ModelVariant::F16 => "coderankembed-f16",
@@ -374,7 +387,9 @@ pub enum DisableOutcome {
 /// symmetric partner of `vorpal enable <option>`.
 #[cfg(feature = "model-install")]
 pub fn disable_variant(variant: ModelVariant) -> Result<DisableOutcome, String> {
-  let Some(current) = global_encoder_selection() else {
+  let Some(current) = current_selection() else {
+    // Nothing on: `off` still holds off the automatic download.
+    disable_global()?;
     return Ok(DisableOutcome::NotEnabled);
   };
   let matches = current
