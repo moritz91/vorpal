@@ -326,3 +326,17 @@ fn a_renamed_export_binds_through_star_exports_and_namespaces() {
     assert!(got.contains(&want), "missing {want:?} in {got:?}");
   }
 }
+
+#[test]
+fn a_call_on_a_built_in_object_is_no_project_function() {
+  let got = calls("builtins", &[
+    ("helpers.js", "export function all() {}\nexport function from() {}\nexport function create() {}\nexport function helper() {}\n"),
+    ("page.js", "function go(xs) {\n  Promise.all(xs); Array.from(xs); Object.create(null); new Intl.NumberFormat();\n  window.helper();\n}\n"),
+    // A polyfill: the file defines the name, so its own member is what the call means.
+    ("polyfill.js", "class Promise {\n  static all(xs) { return xs; }\n}\nfunction run(xs) { return Promise.all(xs); }\n"),
+  ]);
+  assert!(!got.iter().any(|c| c.0 == "page.js" && c.2 == "helpers.js" && c.1 != "helper"), "{got:#?}");
+  // Through `window.` a page calls its own globals.
+  assert!(got.iter().any(|c| c.0 == "page.js" && c.1 == "helper" && c.2 == "helpers.js"), "{got:#?}");
+  assert!(got.iter().any(|c| c.0 == "polyfill.js" && c.1 == "method all" && c.2 == "polyfill.js"), "{got:#?}");
+}
