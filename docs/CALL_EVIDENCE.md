@@ -180,7 +180,9 @@ guesses.
 
 A module loaded at run time binds the way `require` does: `const { f, g: h } = await
 import('./m')`, `const m = await import('./m')` (the module whole), `(await import('./m')).g`,
-and a `.then` callback's first parameter (`import('./m').then(({ f }) => f())`). Three rules keep
+a `.then` callback's first parameter (`import('./m').then(({ f }) => f())`), and, by place, the
+elements of `Promise.all([…])` (`const [{ f }, g] = await Promise.all([import('./a'),
+import('./b')])`, also through `.then`). Three rules keep
 it from binding what it shouldn't:
 
 - An `import()` does not make its file a module: a classic script may load one, and its other
@@ -202,7 +204,8 @@ constant to the definition it imports (4 right, 1 wrong: a namesake in another f
 was lost (also a constant of the line, wrong); zod gained 28 (a test's `z` module), Svelte 4 and
 moved 1 from the typings to the source, the game project gained 7 (`new T.Scene()` in
 `import('../vendor/three/three.module.mjs').then((T) => …)`); Loom, vcs-lab, this repository, Express, ESLint, Mocha and
-Preact are unchanged. All new links checked by hand were right.
+Preact are unchanged. All new links checked by hand were right. `Promise.all` (the same day)
+brought back the 4 right links the export-only rule had cost Vite, and changed nothing else.
 
 ## Not followed: functions stored in a shared global object (2026-12-19)
 
