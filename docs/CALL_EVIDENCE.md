@@ -207,6 +207,22 @@ moved 1 from the typings to the source, the game project gained 7 (`new T.Scene(
 Preact are unchanged. All new links checked by hand were right. `Promise.all` (the same day)
 brought back the 4 right links the export-only rule had cost Vite, and changed nothing else.
 
+## Calls on JavaScript's built-in objects (2026-12-22)
+
+A call on one of JavaScript's built-in objects (`Promise.all()`, `Array.from()`, `Object.create()`,
+`Date.now()`, `new Intl.NumberFormat()`; ECMAScript's globals and Node's `Buffer`, `console` and
+`process`) is the platform's, never a project function of the name, unless the file imports or
+defines the name itself (a polyfill: `class Promise { static all() {} }`). `window.` and
+`globalThis.` are not in the list: a page calls its own globals through them.
+
+Measured on the projects below against the commit before: 439 call links went and none came or
+moved: Vite 99 (`Promise.all` reaching a fixture's `all.js`), the game project 109 (`Promise.resolve`
+reaching each page's own `resolve`, `Object.create` reaching Three.js), Svelte 93 (`Array.from`
+reaching the element typings), ESLint 81, Loom 22, Preact 17, Mocha 9, zod 9. All were wrong,
+including the closest calls: Preact's `Array.isArray` reaching `export const isArray =
+Array.isArray`, and zod's `Number.isInteger` reaching a fallback that itself calls it. This
+repository, vcs-lab and Express are unchanged.
+
 ## Not followed: functions stored in a shared global object (2026-12-19)
 
 Scripts without modules often share functions through one global object: a file fills

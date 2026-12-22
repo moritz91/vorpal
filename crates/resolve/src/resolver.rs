@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 9;
+pub const RESOLUTION_RULES_VERSION: u64 = 10;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -453,6 +453,26 @@ impl Resolver {
     // The common case, every candidate admitted, filters nothing and copies nothing.
     let from_family = crate::Family::of_path(interner.text_of(reference.from_path));
     let call = reference.kind == RefKind::Call;
+    // A call on one of JavaScript's built-in objects (`Promise.all()`, `Array.from()`,
+    // `Object.create()`, `new Intl.NumberFormat()`) is the platform's, never a project function of
+    // the name: unless the file imports or defines the name itself (a polyfill). `window.` and
+    // `globalThis.` are left out: a project calls its own globals through them.
+    if call
+      && from_family.is_javascript()
+      && let Some(receiver) = reference.qualifier
+      && JS_BUILTIN_OBJECTS.contains(&interner.text_of(receiver))
+      && table.import_binding(reference.from_path, receiver).is_none()
+      && !table.candidates(receiver).iter().any(|s| s.path == reference.from_path)
+    {
+      return Resolution {
+        target: None,
+        edge,
+        confidence: Confidence::NONE,
+        candidates: candidates.len(),
+        reason: ResolveReason::None,
+        alternatives: ([0; MAX_RETAINED_ALTERNATIVES], 0),
+      };
+    }
     // The form of a call rules targets out (`Family::call_forms`). In Rust a call on a value
     // (`x.len()`) is only ever a method's, one by its bare name (`len(x)`) anything but, and none
     // is a field's, whose value is called as `(x.f)()`.
@@ -1043,6 +1063,17 @@ fn module_file<'i>(interner: &'i Interner, table: &SymbolTable<'i>, dir: &str, s
   }
   None
 }
+
+/// JavaScript's built-in objects, by the name a call's receiver gives them: ECMAScript's globals,
+/// and Node's `Buffer`, `console` and `process`. A call on one is never a project function of the
+/// name (see `resolve_with`).
+const JS_BUILTIN_OBJECTS: &[&str] = &[
+  "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array", "Boolean", "Buffer", "DataView",
+  "Date", "Error", "EvalError", "Float32Array", "Float64Array", "Function", "Int16Array", "Int32Array", "Int8Array",
+  "Intl", "JSON", "Map", "Math", "Number", "Object", "Promise", "Proxy", "RangeError", "ReferenceError", "Reflect",
+  "RegExp", "Set", "SharedArrayBuffer", "String", "Symbol", "SyntaxError", "TypeError", "URIError", "Uint16Array",
+  "Uint32Array", "Uint8Array", "Uint8ClampedArray", "WeakMap", "WeakRef", "WeakSet", "console", "process",
+];
 
 /// The qualifier a JavaScript or TypeScript module statement's names carry: the file of a
 /// module's own exports (`export { f as g }`, `export default f`).
