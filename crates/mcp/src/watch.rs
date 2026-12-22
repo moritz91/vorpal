@@ -58,11 +58,18 @@ impl SourceWatch {
     // Root .gitignore only: nested ignore files would need a full walk to honor, and a missed
     // ignore merely costs one cheap fast-path revalidation, never staleness.
     let (ignore, _err) = GitignoreBuilder::new(&src).build_global();
-    let ignore = {
+    let rules = {
       let mut builder = GitignoreBuilder::new(&src);
       builder.add(src.join(".gitignore"));
       builder.build().unwrap_or(ignore)
     };
+    // Files git tracks are indexed though a pattern matches them: their edits count. A file
+    // tracked after the daemon started is seen at the next full scan.
+    let tracked = vorpal_ingest::tracked::tracked_files(&src)
+      .into_iter()
+      .filter(|path| rules.matched_path_or_any_parents(path, false).is_ignore())
+      .collect();
+    let ignore = Ignored { rules, tracked };
 
     let dirty = Arc::new(AtomicBool::new(true));
     // Startup gap: changes before the daemon existed produced no events → unknown.
@@ -169,8 +176,14 @@ impl SourceWatch {
   }
 }
 
+/// The root `.gitignore`'s rules, and the files they match that git tracks (indexed anyway).
+struct Ignored {
+  rules: Gitignore,
+  tracked: HashSet<PathBuf>,
+}
+
 /// Whether an event can possibly affect index contents.
-fn event_is_relevant(root: &Path, ignore: &Gitignore, event: &Event) -> bool {
+fn event_is_relevant(root: &Path, ignore: &Ignored, event: &Event) -> bool {
   // Overflow/rescan: events were dropped — anything may have changed.
   if event.need_rescan() {
     return true;
@@ -188,9 +201,9 @@ fn event_is_relevant(root: &Path, ignore: &Gitignore, event: &Event) -> bool {
 
 /// Whether a changed path can possibly affect index contents: not inside a hidden tree (the
 /// walker never indexes those — this also covers `.vorpal` itself and `.git`), and not
-/// gitignored (`target/` churn from builds). Everything else — including extensionless paths
+/// gitignored (`target/` churn from builds) unless git tracks it. Everything else — including extensionless paths
 /// and directory-level events, whose reach we can't bound — counts as relevant.
-fn path_is_relevant(root: &Path, ignore: &Gitignore, path: &Path) -> bool {
+fn path_is_relevant(root: &Path, ignore: &Ignored, path: &Path) -> bool {
   let rel = path.strip_prefix(root).unwrap_or(path);
   let hidden = rel.components().any(|component| {
     let name = component.as_os_str().to_string_lossy();
@@ -200,8 +213,10 @@ fn path_is_relevant(root: &Path, ignore: &Gitignore, path: &Path) -> bool {
     return false;
   }
   !ignore
+    .rules
     .matched_path_or_any_parents(path, path.is_dir())
     .is_ignore()
+    || ignore.tracked.contains(path)
 }
 
 #[cfg(test)]
@@ -220,7 +235,7 @@ mod tests {
   #[test]
   fn filters_hidden_ignored_and_reads_but_keeps_sources_and_overflow() {
     let root = std::env::temp_dir().join(format!("vorpal-watch-filter-{}", std::process::id()));
-    let ignore = matcher(&root, "/target\n*.log\n");
+    let ignore = Ignored { rules: matcher(&root, "/target\n*.log\n"), tracked: HashSet::from([root.join("kept.log")]) };
 
     let event = |kind: EventKind, path: &Path| Event {
       kind,
@@ -266,6 +281,13 @@ mod tests {
       &root,
       &ignore,
       &event(modify, &root.join("build.log"))
+    ));
+
+    // A file git tracks counts though a pattern matches it.
+    assert!(event_is_relevant(
+      &root,
+      &ignore,
+      &event(modify, &root.join("kept.log"))
     ));
 
     // Reads never dirty.

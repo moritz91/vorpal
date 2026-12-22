@@ -196,6 +196,39 @@ fn a_module_calls_no_other_file_by_a_name_it_does_not_import() {
 }
 
 #[test]
+fn a_file_that_only_exports_declarations_is_a_module() {
+  let got = calls("export-only", &[
+    ("util.js", "export function helper() {}\nexport function draw() {}\n"),
+    ("only.js", "export function go(cb) { helper(); cb(); }\n"),
+    ("consts.ts", "export const run = (): void => { draw(); }, other = 1;\n"),
+    ("klass.ts", "export class Box { open(): void { helper(); } }\n"),
+    ("script.js", "function legacy() { helper(); }\n"),
+    ("use.js", "import { go } from './only.js';\nimport { run as r2 } from './consts';\nimport { Box } from './klass';\nexport function main() { go(); r2(); new Box(); }\n"),
+  ]);
+  // `export function`, `export const` and `export class` make a module: bare names stay its own.
+  for file in ["only.js", "consts.ts", "klass.ts"] {
+    assert!(!got.iter().any(|c| c.0 == file && c.2 == "util.js"), "{file}: {got:#?}");
+  }
+  // Their importers still bind to them, and a script keeps the guess.
+  assert!(got.contains(&bound("use.js", "go", "only.js")), "{got:#?}");
+  assert!(got.contains(&bound("use.js", "run", "consts.ts")), "{got:#?}");
+  assert!(got.iter().any(|c| c.0 == "script.js" && c.1 == "helper" && c.2 == "util.js"), "{got:#?}");
+}
+
+#[test]
+fn a_name_a_page_imports_from_two_sources_binds_to_neither() {
+  let got = calls("page", &[
+    ("a.js", "export function read() {}\nexport function only() {}\n"),
+    ("b.js", "export function read() {}\n"),
+    ("page.html", "<html><body>\n<script type=\"module\">\nimport { read, only } from './a.js';\nread(); only();\n</script>\n<script type=\"module\">\nimport { read } from './b.js';\nread();\n</script>\n</body></html>\n"),
+  ]);
+  // Each script is its own module: `read` means a.js's in one and b.js's in the other.
+  assert!(!got.iter().any(|c| c.0 == "page.html" && c.1 == "read"), "{got:#?}");
+  // A name only one script imports still binds.
+  assert!(got.contains(&bound("page.html", "only", "a.js")), "{got:#?}");
+}
+
+#[test]
 fn a_package_of_the_tree_imported_by_its_name_binds_to_its_source() {
   let got = calls("packages", &[
     // exports with conditions: the first target that is a file here (built output is not).

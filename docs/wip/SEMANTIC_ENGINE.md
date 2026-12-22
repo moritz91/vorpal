@@ -820,6 +820,8 @@ or reviewed by that session.
   driver); real agents' task
   outcomes with and without the context tool (milestone 8 ran simulated agents; in Loom, agents
   seldom call the tool unasked, which is Loom's to address).
-- **Known limits, documented in `docs/CALL_EVIDENCE.md`:** tracked files a `.gitignore` excludes
-  are not indexed; an HTML page's module scripts are one module; arguments of user
-  `macro_rules!` macros are not parsed; ES files that only export are not seen as modules.
+- **Known limits, addressed 2026-12-22 (`docs/CALL_EVIDENCE.md`):** tracked files a `.gitignore`
+  excludes are indexed (zod +10,017 call links); ES files that only export are modules; other
+  macros' arguments parse when they are expressions; a name an HTML page's scripts import from
+  two sources binds to neither, not to the last (each script as its own module is not built).
+  Left: names a dynamic `import()` destructures are not imports.

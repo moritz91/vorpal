@@ -1344,7 +1344,8 @@ fn resolution_matrix_across_languages() {
   .unwrap();
   fs::write(
     src.join("ts_use.ts"),
-    "export function tsCaller(): number { return tsTarget() }\n",
+    // A module calls another file's function through its import (an export makes it a module).
+    "import { tsTarget } from './ts_def';\nexport function tsCaller(): number { return tsTarget() }\n",
   )
   .unwrap();
   build_index(&src, &out).unwrap();

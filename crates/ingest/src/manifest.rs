@@ -33,7 +33,7 @@ const MANIFEST_MAGIC: &[u8; 4] = b"VMAN";
 const MANIFEST_VERSION: u32 = 1;
 
 impl Manifest {
-  /// Walk `root` (respecting `.gitignore`), `stat` each file the predicate accepts, and record
+  /// Walk `root` (respecting `.gitignore`, but taking every file git tracks), `stat` each file the predicate accepts, and record
   /// its size + mtime. No file contents are read. The walk + stats run on the parallel walker
   /// (§7.5 — the stat sweep is the entire cost of a no-change re-index); the final sort keeps
   /// the manifest deterministic regardless of arrival order. Error semantics match the serial
@@ -128,6 +128,24 @@ impl Manifest {
       return Err(err);
     }
     let mut entries = entries.into_inner().unwrap();
+    // Files git tracks though a `.gitignore` pattern matches them ([`crate::tracked`]).
+    let walked: std::collections::HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    let mut tracked = Vec::new();
+    for file in crate::tracked::tracked_files(root) {
+      let path = file.to_string_lossy().into_owned();
+      if walked.contains(path.as_str()) || !handled(&path) {
+        continue;
+      }
+      // Gone since the index was read: as if never listed.
+      let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+      if !meta.is_file() {
+        continue;
+      }
+      let mtime_ns = meta.modified()?.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+      tracked.push(FileStat { path, size: meta.len(), mtime_ns });
+    }
+    drop(walked);
+    entries.extend(tracked);
     // Paths are unique, so the unstable parallel sort is deterministic.
     {
       use rayon::prelude::*;

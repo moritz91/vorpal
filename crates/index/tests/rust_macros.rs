@@ -52,3 +52,40 @@ fn calls_in_expression_macro_arguments_bind_at_their_places() {
   assert_eq!(tests, vec!["counts".to_string()]);
   let _ = fs::remove_dir_all(&base);
 }
+
+const USER: &str = "macro_rules! check { ($e:expr) => { assert!($e) }; }\nmacro_rules! route { ($($t:tt)*) => {}; }\npub fn helper() -> bool { true }\npub fn render() -> String { String::new() }\npub fn any(_: bool) -> bool { true }\npub fn handler() {}\npub fn quoted() {}\n\npub fn run() {\n    check!(helper());\n    log::info!(\"{}\", render());\n    let _ = cfg!(any(unix));\n    let _ = stringify!(quoted());\n    route!(GET / => handler());\n}\n";
+
+#[test]
+fn calls_in_other_macros_bind_when_their_arguments_are_expressions() {
+  let base = std::env::temp_dir().join(format!("vorpal-rust-user-macros-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&base);
+  let (src, out) = (base.join("src"), base.join("index"));
+  fs::create_dir_all(src.join("src")).unwrap();
+  fs::write(src.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").unwrap();
+  fs::write(src.join("src/lib.rs"), USER).unwrap();
+  build_index(&src, &out).unwrap();
+  let kg = Kg::load(&vorpal_kg::resolve_index_dir(&out)).unwrap();
+  let mut found = Vec::new();
+  for id in 0..kg.node_count() as u64 {
+    for row in kg.evidence_from(NodeId::new(id)) {
+      if row.outcome != EvidenceOutcome::Edge || EdgeType(row.etype).base() != EdgeType::CALLS {
+        continue;
+      }
+      let (from, to) = (kg.node(NodeId::new(row.from.into())).unwrap(), kg.node(NodeId::new(row.to.into())).unwrap());
+      if from.name == "run" {
+        found.push((to.name.to_string(), USER[row.span_start as usize..row.span_end as usize].to_string()));
+      }
+    }
+  }
+  found.sort();
+  found.dedup();
+  // A user macro's and a crate's macro's expression arguments call.
+  for want in [("helper", "helper()"), ("render", "render()")] {
+    assert!(found.contains(&(want.0.to_string(), want.1.to_string())), "missing {want:?} in {found:?}");
+  }
+  // A `cfg` predicate and `stringify!` evaluate nothing; a macro's own syntax stays unparsed.
+  for name in ["any", "quoted", "handler"] {
+    assert!(found.iter().all(|(n, _)| n != name), "{name}: {found:?}");
+  }
+  let _ = fs::remove_dir_all(&base);
+}

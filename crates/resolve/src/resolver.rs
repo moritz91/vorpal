@@ -10,7 +10,7 @@ use crate::table::{Symbol, SymbolTable};
 /// The version of the rules below, part of every index's identity: an index linked by other rules
 /// is linked again, from its cached extractions, though no file changed. Raise it with any change
 /// to which target a reference gets, or how it is graded.
-pub const RESOLUTION_RULES_VERSION: u64 = 8;
+pub const RESOLUTION_RULES_VERSION: u64 = 9;
 
 /// How sure a resolution is (0–100). Ordered so `<= AMBIGUOUS` flags approximate edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1403,6 +1403,11 @@ pub fn seed_import_bindings<'i>(
       }
     }
   }
+  // A JavaScript or TypeScript file that imports one local name from two sources (an HTML
+  // page's separate module scripts, each its own module; `require`s in separate functions)
+  // binds it to neither: which one a call means depends on the script or scope it sits in.
+  let contested = contested_js_names(interner, qualified_imports);
+  bindings.retain(|key, _| !contested.contains(key));
   table.set_import_bindings(bindings);
   table.set_modules(module_files, stars);
   // JavaScript and TypeScript: which files are modules, and the names their imports bind.
@@ -1415,7 +1420,7 @@ pub fn seed_import_bindings<'i>(
     js_modules.insert(reference.from_path);
     let own = reference.qualifier.is_some_and(|q| interner.text_of(q) == OWN_MODULE);
     let local = if reference.qualifier.is_some() { Some(reference.alias.unwrap_or(reference.name)) } else { reference.alias };
-    if let Some(local) = local.filter(|_| !own) {
+    if let Some(local) = local.filter(|l| !own && !contested.contains(&(reference.from_path, *l))) {
       js_imported.insert((reference.from_path, local));
     }
   }
@@ -1426,6 +1431,7 @@ pub fn seed_import_bindings<'i>(
     .iter()
     .filter(|r| r.qualifier.is_some_and(|q| is_module_spec(table, interner.text_of(q))))
     .filter_map(|r| Some((r.from_path, r.alias.unwrap_or(r.name), imported_module(interner, table, r, &mut buf)?, r.name)))
+    .filter(|(from, bound, ..)| !contested.contains(&(*from, *bound)))
     .collect();
   // Rust: `use vk::{load_store}` where the crate's root re-exports the name (`pub use store::load
   // as load_store`) binds once the root's own `pub use` does.
@@ -1450,6 +1456,27 @@ pub fn seed_import_bindings<'i>(
     table.extend_import_bindings(found);
   }
   table.import_binding_count()
+}
+
+/// `(file, local name)` for each name a JavaScript or TypeScript file imports from more than
+/// one source (its own exports aside): see [`seed_import_bindings`].
+fn contested_js_names<'i>(interner: &'i Interner, qualified_imports: &[Reference<'i>]) -> rustc_hash::FxHashSet<(NameId<'i>, NameId<'i>)> {
+  let mut sources: rustc_hash::FxHashMap<(NameId<'i>, NameId<'i>), NameId<'i>> = rustc_hash::FxHashMap::default();
+  let mut contested = rustc_hash::FxHashSet::default();
+  for reference in qualified_imports {
+    let Some(qualifier) = reference.qualifier else { continue };
+    if interner.text_of(qualifier) == OWN_MODULE || !crate::Family::of_path(interner.text_of(reference.from_path)).is_javascript() {
+      continue;
+    }
+    let key = (reference.from_path, reference.alias.unwrap_or(reference.name));
+    if interner.text_of(key.1) == "*" {
+      continue; // `export * from` passes names on from every source it names
+    }
+    if *sources.entry(key).or_insert(qualifier) != qualifier {
+      contested.insert(key);
+    }
+  }
+  contested
 }
 
 /// Below this many references the fan-out overhead outweighs the win and the batch resolves
@@ -1715,6 +1742,11 @@ fn resolve_chunk<'i>(
   let mut stats = ResolveStats::default();
   let mut scratch = ResolveScratch::default();
   for reference in references {
+    // A module's own exports (`export { f }`, `export function f`) bind its importers' names
+    // (`seed_import_bindings`) but import nothing: no edge from the file to its own definition.
+    if reference.kind == RefKind::Import && reference.qualifier.is_some_and(|q| interner.text_of(q) == OWN_MODULE) {
+      continue;
+    }
     let Some(owner) = table.reference_owner(interner, reference) else {
       // A missing/mixed owner proof cannot create an edge or an evidence row
       // attributed to an unrelated file-level fallback.

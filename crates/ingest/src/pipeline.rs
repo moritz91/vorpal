@@ -114,20 +114,30 @@ impl<'i, E: FileExtractor> Ingestor<'i, E> {
       .collect()
   }
 
-  /// Recursively ingest a directory, respecting `.gitignore`, skipping files the extractor does
+  /// Recursively ingest a directory, respecting `.gitignore` (but taking every file git tracks), skipping files the extractor does
   /// not handle. Bounded: one file is read at a time. Per-file read errors (e.g. non-UTF-8) are
   /// skipped so a stray file cannot abort the walk.
   pub fn ingest_dir(&mut self, root: &Path) -> io::Result<()> {
+    let mut walked = std::collections::HashSet::new();
     for entry in ignore::Walk::new(root) {
       let entry = entry.map_err(io::Error::other)?;
       if !entry.file_type().is_some_and(|t| t.is_file()) {
         continue;
       }
       let path = entry.path();
+      walked.insert(path.to_path_buf());
       if !self.extractor.handles(path.to_string_lossy().as_ref()) {
         continue;
       }
       let _ = self.ingest_file(path);
+    }
+    // Files git tracks though a `.gitignore` pattern matches them (`crate::tracked`).
+    let mut tracked = crate::tracked::tracked_files(root);
+    tracked.sort();
+    for path in tracked {
+      if !walked.contains(&path) && self.extractor.handles(path.to_string_lossy().as_ref()) {
+        let _ = self.ingest_file(&path);
+      }
     }
     Ok(())
   }
