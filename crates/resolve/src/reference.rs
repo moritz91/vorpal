@@ -57,12 +57,26 @@ pub enum RefForm {
   /// name across files — there an unbound name is a local, a parameter or a global
   /// (`new Error()`, `new URL()`), and an exported homonym is no evidence.
   Constructed,
+  /// An import of a module loaded at run time (JavaScript `import('./m')`): it binds as the
+  /// static import it otherwise reads as ([`RefForm::Static`] with a qualifier, the module's
+  /// path; [`RefForm::Bare`] without), but does not make its file a module: a classic script
+  /// may load modules too, and its other names stay the page's.
+  Dynamic,
 }
 
 impl RefForm {
   /// A bare name: [`RefForm::Bare`] or [`RefForm::Constructed`].
   pub fn is_bare(self) -> bool {
     matches!(self, RefForm::Bare | RefForm::Constructed)
+  }
+
+  /// The form resolution reads: [`RefForm::Dynamic`] as the static import it stands for.
+  pub fn read_as(self, qualified: bool) -> RefForm {
+    match self {
+      RefForm::Dynamic if qualified => RefForm::Static,
+      RefForm::Dynamic => RefForm::Bare,
+      form => form,
+    }
   }
 }
 

@@ -176,6 +176,34 @@ calls of names a dynamic `import()` destructures (`const [{ stuckModuleExport }]
 Promise.all([import('./stuck-module')])`), which is not an import Vorpal reads. zod lost 3 wrong
 guesses.
 
+## Dynamic `import()` (2026-12-22)
+
+A module loaded at run time binds the way `require` does: `const { f, g: h } = await
+import('./m')`, `const m = await import('./m')` (the module whole), `(await import('./m')).g`,
+and a `.then` callback's first parameter (`import('./m').then(({ f }) => f())`). Three rules keep
+it from binding what it shouldn't:
+
+- An `import()` does not make its file a module: a classic script may load one, and its other
+  bare names stay the page's (the references carry the form `Dynamic`, which resolves as the
+  static import it stands for).
+- It counts as importing a name only where it binds it to a file. A name taken from a package
+  outside the tree (`const { readFile } = await import('node:fs/promises')`) stays the module's
+  unimported name, never a guess by the name; a static import of it still keeps the guess.
+- A method called `import` (`runner.import(url)`) stays a call.
+
+The names are the file's, as with `require`: one a function destructures binds everywhere in
+the file, so a call of a namesake inside another function reads as the import. Two spellings of
+one file (`import foo from './foo'` and `await import('./foo.js')`) are one source for the
+two-sources rule (above), which now compares the files the paths name.
+
+Measured on the projects below against the commit before: Vite gained 11 call links (the CLI's
+`createServer`, `preview`, `resolveConfig`; tree-shaking fixtures), 5 moved from the line's own
+constant to the definition it imports (4 right, 1 wrong: a namesake in another function) and 1
+was lost (also a constant of the line, wrong); zod gained 28 (a test's `z` module), Svelte 4 and
+moved 1 from the typings to the source, the game project gained 7 (`new T.Scene()` in
+`import('../vendor/three/three.module.mjs').then((T) => …)`); Loom, vcs-lab, this repository, Express, ESLint, Mocha and
+Preact are unchanged. All new links checked by hand were right.
+
 ## Not followed: functions stored in a shared global object (2026-12-19)
 
 Scripts without modules often share functions through one global object: a file fills

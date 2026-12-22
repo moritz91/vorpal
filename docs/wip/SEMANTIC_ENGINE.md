@@ -824,4 +824,4 @@ or reviewed by that session.
   excludes are indexed (zod +10,017 call links); ES files that only export are modules; other
   macros' arguments parse when they are expressions; a name an HTML page's scripts import from
   two sources binds to neither, not to the last (each script as its own module is not built).
-  Left: names a dynamic `import()` destructures are not imports.
+  Names a dynamic `import()` binds are imports since 2026-12-22 (Vite +11 call links, zod +28).
