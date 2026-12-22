@@ -1,9 +1,10 @@
 //! `vorpal enable <option>` / `vorpal disable <option>` — install/enable and
-//! disable the advanced semantic embedder (semantic-tier Stage 6). Enable is the
-//! ONLY path that downloads model weights, always explicit, always
-//! checksum-pinned. An installed model is on by default; disable turns the global
-//! encoder off for exactly the named variant (weights stay installed, per-index `encoderDir` selections are
-//! untouched and always win).
+//! disable the advanced semantic embedder (semantic-tier Stage 6). Enable downloads
+//! on request, checksum-pinned; without it the binary downloads the f32 weights in the
+//! background once the encoder is wanted (`vorpal_index::autoinstall`). An installed model
+//! is on by default; disable turns the global encoder off for exactly the named variant
+//! (weights stay installed, per-index `encoderDir` selections are untouched and always
+//! win), and with nothing installed it holds off the automatic download.
 
 use std::process::ExitCode;
 
@@ -64,7 +65,7 @@ pub fn run_disable(arg: DisableArg) -> Result<ExitCode> {
       Ok(ExitCode::SUCCESS)
     }
     DisableOutcome::NotEnabled => {
-      println!("nothing is enabled globally");
+      println!("nothing is enabled globally; the automatic model download is off too");
       Ok(ExitCode::SUCCESS)
     }
     DisableOutcome::EnabledElsewhere(current) => {

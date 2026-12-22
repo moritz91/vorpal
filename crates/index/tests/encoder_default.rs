@@ -1,5 +1,5 @@
 //! An installed encoder is ON by default: with no global `encoder.dir`, the model under
-//! `$VORPAL_HOME/models` is the selection (f32 before f16); `disable_global` writes `off`,
+//! `$VORPAL_HOME/models` is the selection (f32 before f16); `disable_global` writes `off` (also with nothing on),
 //! which shadows that default; an explicit enable wins again. One test: it owns this
 //! binary's `VORPAL_HOME`. The model files are stand-ins, so every open fails, stated —
 //! the status naming the stand-in proves which selection was in force.
@@ -30,7 +30,10 @@ fn an_installed_model_is_selected_until_disabled() {
   assert_eq!(models::installed_model(), None);
   assert_eq!(status(), None);
   assert!(!models::disable_global().unwrap(), "nothing was on");
-  assert!(!models::global_selection_path().unwrap().exists());
+  // `off` even so: it holds off the automatic download (`autoinstall`).
+  let selection = models::global_selection_path().unwrap();
+  assert_eq!(fs::read_to_string(&selection).unwrap().trim(), "off");
+  fs::remove_file(&selection).unwrap();
 
   // A half-installed directory (weights only) is not a model.
   let f16 = home.join("models/coderankembed-f16");

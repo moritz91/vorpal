@@ -513,14 +513,18 @@ already answered with, so an empty list before a rename means nothing was missed
 ```
 vorpal search "socket buffer alloc" -k 10 --index <index-dir>
 echo "semanticTier: learned" >> vorpalconfig.yml # train a ranking model on this corpus at the next index
-vorpal enable semantic-f16                       # install the 274 MB neural encoder (or semantic-f32, 547 MB); on once installed
+vorpal enable semantic-f16                       # install the neural encoder now (274 MB on disk; semantic-f32: 547 MB)
 vorpal tune --queries my-queries.txt             # measure every tier on your queries; enable what wins
 ```
 
 Out of the box, search fuses exact and token name matching, hashed name/signature/path
-embeddings, and graph in-degree. Nothing to download. Two optional tiers sit on top:
-the learned tier, and the neural encoder, which is on wherever it is installed
-(`vorpal disable` turns it off; nothing is downloaded without `vorpal enable`):
+embeddings, and graph in-degree. Two tiers sit on top: the learned tier, and the neural
+encoder, which is on wherever it is installed. The first `vorpal` search or index that
+would use the encoder, with none installed, downloads it (the f32 weights, 547 MB,
+checksum-pinned) in the background and goes on without it; the commands after the download
+use it. `vorpal disable semantic-f32` (or `VORPAL_AUTO_DOWNLOAD=0`) keeps it off, and CI
+environments never download. The libraries, the Python and Node packages, and other
+programs embedding Vorpal never download on their own; `vorpal enable` installs it on request:
 
 - **Learned tier.** A ranking model trained from your own corpus while the index warms.
   No download. It improves results on every corpus we measure, mostly as recall. Select
@@ -619,8 +623,9 @@ resident memory sampled after every call:
 
 ³ Encoder medians cycle through a small query set, so most calls hit the 4,096-entry
 embedding cache. The p95 and first-search columns show the uncached cost: 0.2–0.3 s per
-new query at k = 10. Graph queries never touch the encoder. f16 halves the download but
-decodes to f32 in memory, so it is not smaller at run time. Encoder rows include the
+new query at k = 10. Graph queries never touch the encoder. f16 halves the disk (the
+download is the f32 weights either way) but decodes to f32 in memory, so it is not smaller
+at run time. Encoder rows include the
 background embedding fill as it ships by default: complete on CPython (35,364 referenced
 definitions) and this repo (11,869), at the 10-minute cap on the kernel (36,096 with f16,
 44,032 with f32).

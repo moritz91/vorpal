@@ -112,6 +112,11 @@ pub fn execute_main() -> Result<ExitCode> {
   // allowed to *spawn* such children after a cold search.
   vorpal_index::autowarm::run_if_sentinel();
   vorpal_index::autowarm::register();
+  // Hidden `__install-model` mode: the detached background download of the semantic model
+  // (`vorpal_index::autoinstall`), started when a search or index wants the encoder and none
+  // is installed or selected. Only this binary registers.
+  vorpal_index::autoinstall::run_if_sentinel();
+  vorpal_index::autoinstall::register();
   // The hidden `__agent` mode turns this binary into a fleet agent driven over stdin/stdout
   // (docs/REMOTE.md). It is spawned by a coordinator (loopback in R0), never used by hand.
   if is_agent_invocation(std::env::args()) {

@@ -805,7 +805,10 @@ or reviewed by that session.
   11 MB), and document fills sent to the shared server (2026-12-21).
 - **Changed by decision (2026-12-22):** the encoder is on by default wherever it is installed:
   with no global `encoder.dir`, the installed model is selected (f32 before f16), and
-  `vorpal disable` writes `off`. It is still never downloaded unasked. Queries and fills go
+  `vorpal disable` writes `off`. Since the same day the `vorpal` binary downloads the f32
+  weights in the background when the encoder is wanted and none is installed or selected
+  (`crates/index/src/autoinstall.rs`: opt-outs `vorpal disable`, `VORPAL_AUTO_DOWNLOAD=0`, CI;
+  libraries, bindings and hosts never download unasked). Queries and fills go
   to a running `vorpal serve-encoder` without `VORPAL_QUERY_ENCODER=shared`, silently falling
   back to the CPU when none answers. The milestone 3 and 8 cost case for the lexical default
   (a model per process, 0.3 s CPU queries) no longer holds once one server holds the model.
