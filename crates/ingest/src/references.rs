@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 12;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 13;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -227,8 +227,9 @@ pub(crate) enum TextAction {
   SkipDefinition,
   /// The call imports its first argument (`require 'x'`, `source ./x`, `alias Foo.Bar`).
   ImportFirstArg,
-  /// JavaScript's `require('./m')`: imports its first argument like [`Self::ImportFirstArg`],
-  /// and binds names to the module the way `import` does (see `emit_require`).
+  /// JavaScript's `require('./m')` and `import('./m')`: imports its first argument like
+  /// [`Self::ImportFirstArg`], and binds names to the module the way `import` does (see
+  /// `emit_require`).
   Require,
 }
 
@@ -845,7 +846,9 @@ const JS_LIKE: RefSpec = RefSpec {
       qualifier: QualSource::None,
     },
   ],
-  text_rules: &[("require", TextAction::Require)],
+  // `import('./m')` binds as `require` does: its callee is the `import` keyword, which
+  // [`call_callee_name`] names `import()` (no method `x.import()` can).
+  text_rules: &[("require", TextAction::Require), (DYNAMIC_IMPORT, TextAction::Require)],
   types: TYPE_ID,
   // `class_heritage` covers both TS (`extends`/`implements` clauses within) and JS (bare
   // `extends B`) in one row.
@@ -2162,7 +2165,7 @@ pub(crate) fn walk_reference_tree<'t>(
             callee = inner;
             chained = true;
           }
-          let Some(name) = callee_name(&callee) else {
+          let Some(name) = call_callee_name(&callee) else {
             break 'dispatch;
           };
           let range = node.range();
@@ -3294,17 +3297,64 @@ fn emit_commonjs_exports<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<
   }
 }
 
-/// JavaScript's `require('./m')`: the module path, as before, and what the code binds of it: the
-/// whole module (`const m = require('./m')`, alias `m`, like `import * as m`; a relative path
-/// only), names of it (`const { f, g: h } = require('./m')`) or one name (`const h =
-/// require('./m').g`), like `import { f, g as h }`, of a package as of a file.
+/// The name [`call_callee_name`] gives JavaScript's `import` keyword as a callee (`import('./m')`):
+/// no identifier, so no method a program defines (`runner.import(url)`), reads as it.
+const DYNAMIC_IMPORT: &str = "import()";
+
+/// A call's callee name for the text rules and the call reference: [`callee_name`], except that
+/// JavaScript's dynamic `import('./m')`, whose callee is the bare `import` keyword, is
+/// [`DYNAMIC_IMPORT`].
+fn call_callee_name<'t>(callee: &SgNode<'t>) -> Option<Cow<'t, str>> {
+  if callee.kind() == "import" {
+    return Some(Cow::Borrowed(DYNAMIC_IMPORT));
+  }
+  callee_name(callee)
+}
+
+/// JavaScript's `require('./m')` and dynamic `import('./m')`: the module path, as before, and
+/// what the code binds of it: the whole module (`const m = require('./m')`, alias `m`, like
+/// `import * as m`; a relative path only), names of it (`const { f, g: h } = require('./m')`)
+/// or one name (`const h = require('./m').g`), like `import { f, g as h }`, of a package as of a
+/// file. `await` and parentheses around the call are seen through (`const { f } = await
+/// import('./m')`, `(await import('./m')).g`), and so is a `.then` callback's first parameter
+/// (`import('./m').then(({ f }) => f())`), which binds what a declaration would. An `import()`'s
+/// references are [`RefForm::Dynamic`]: they bind alike, but leave a classic script a script.
 fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
   let range = node.range();
+  let dynamic = node.field("function").is_some_and(|f| f.kind() == "import");
   let Some(path) = first_argument(node).and_then(|arg| import_arg_name(&arg)) else { return };
   let relative = path.starts_with('.');
   let same = |a: &SgNode<'t>, b: &SgNode<'t>| a.range() == b.range();
+  // The expression the module's value stands as: the call, or the `await`/parentheses round it.
+  let wrapped = |value: &SgNode<'t>| {
+    let mut value = value.clone();
+    while let Some(parent) = value.parent().filter(|p| matches!(p.kind().as_ref(), "await_expression" | "parenthesized_expression")) {
+      value = parent;
+    }
+    value
+  };
   let declared = |value: &SgNode<'t>| {
-    value.parent().filter(|p| p.kind() == "variable_declarator" && p.field("value").is_some_and(|v| same(&v, value))).and_then(|p| p.field("name"))
+    let value = wrapped(value);
+    if let Some(name) = value.parent().filter(|p| p.kind() == "variable_declarator" && p.field("value").is_some_and(|v| same(&v, &value))).and_then(|p| p.field("name")) {
+      return Some(name);
+    }
+    // `.then(callback)` on the module: the callback's first parameter takes its value.
+    let member = value.parent().filter(|p| p.kind() == "member_expression" && p.field("object").is_some_and(|o| same(&o, &value)))?;
+    if member.field("property")?.text() != "then" {
+      return None;
+    }
+    let call = member.parent().filter(|p| p.kind() == "call_expression" && p.field("function").is_some_and(|f| same(&f, &member)))?;
+    let callback = call.field("arguments")?.children().find(|c| c.is_named())?;
+    let parameter = match callback.kind().as_ref() {
+      "arrow_function" => callback.field("parameter").or_else(|| callback.field("parameters")?.children().find(|c| c.is_named())),
+      "function_expression" | "function" => callback.field("parameters")?.children().find(|c| c.is_named()),
+      _ => None,
+    }?;
+    // TypeScript wraps a parameter: `required_parameter` holds the pattern.
+    match parameter.kind().as_ref() {
+      "required_parameter" | "optional_parameter" => parameter.field("pattern"),
+      _ => Some(parameter),
+    }
   };
   // Packages too, as `import { f } from 'pkg'` records them: the names a file takes from a
   // package are its own, so a call of one is no other file's by the name alone.
@@ -3319,7 +3369,7 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
         start: range.start as u32,
         end: range.end as u32,
         qualifier: Some(path.clone()),
-        form: RefForm::Static,
+        form: if dynamic { RefForm::Dynamic } else { RefForm::Static },
         alias,
         receiver: None,
         args: Vec::new(),
@@ -3344,7 +3394,8 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
         }
       }
       _ => {
-        let member = node.parent().filter(|p| p.kind() == "member_expression" && p.field("object").is_some_and(|o| same(&o, node)));
+        let object = wrapped(node);
+        let member = object.parent().filter(|p| p.kind() == "member_expression" && p.field("object").is_some_and(|o| same(&o, &object)));
         if let Some(member) = member {
           if let (Some(property), Some(local)) = (member.field("property"), declared(&member)) {
             if property.kind() == "property_identifier" && local.kind() == "identifier" {
@@ -3362,7 +3413,7 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
     start: range.start as u32,
     end: range.end as u32,
     qualifier: None,
-    form: RefForm::Bare,
+    form: if dynamic { RefForm::Dynamic } else { RefForm::Bare },
     alias,
     receiver: None,
     args: Vec::new(),
@@ -3817,6 +3868,14 @@ mod tests {
   }
 
   #[test]
+  fn a_method_named_import_is_a_call_and_the_keyword_an_import() {
+    let refs = refs_for(SupportLang::TypeScript, "async function go(runner) {\n  runner.import('./x');\n  await import('./y');\n}\n");
+    assert!(refs.contains(&("import".to_string(), RefKind::Call)), "{refs:?}");
+    assert!(refs.contains(&("./y".to_string(), RefKind::Import)), "{refs:?}");
+    assert!(!refs.iter().any(|r| r.0 == "./x"), "{refs:?}");
+  }
+
+  #[test]
   fn the_first_top_level_comma_skips_brackets_strings_and_character_literals() {
     assert_eq!(super::first_top_level_comma("f(a, b), Some(_)"), Some(7));
     assert_eq!(super::first_top_level_comma("s == \"a, b\", X"), Some(11));
@@ -4245,7 +4304,7 @@ mod tests {
         callee = inner;
         chained = true;
       }
-      let Some(name) = callee_name(&callee) else {
+      let Some(name) = call_callee_name(&callee) else {
         continue;
       };
       let range = node.range();

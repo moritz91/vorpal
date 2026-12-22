@@ -361,6 +361,14 @@ impl Resolver {
     chain: Option<&ChainReturns<'i>>,
     reach: Option<&IncludeReach<'i>>,
   ) -> Resolution {
+    // A run-time import resolves as the static one it stands for (`RefForm::read_as`).
+    let read;
+    let reference = if reference.form == RefForm::Dynamic {
+      read = reference.with_form(reference.form.read_as(reference.qualifier.is_some()));
+      &read
+    } else {
+      reference
+    };
     let ResolveScratch {
       reachable,
       same_family,
@@ -1406,7 +1414,7 @@ pub fn seed_import_bindings<'i>(
   // A JavaScript or TypeScript file that imports one local name from two sources (an HTML
   // page's separate module scripts, each its own module; `require`s in separate functions)
   // binds it to neither: which one a call means depends on the script or scope it sits in.
-  let contested = contested_js_names(interner, qualified_imports);
+  let contested = contested_js_names(interner, table, qualified_imports);
   bindings.retain(|key, _| !contested.contains(key));
   table.set_import_bindings(bindings);
   table.set_modules(module_files, stars);
@@ -1417,10 +1425,16 @@ pub fn seed_import_bindings<'i>(
     if !crate::Family::of_path(interner.text_of(reference.from_path)).is_javascript() {
       continue;
     }
-    js_modules.insert(reference.from_path);
+    // A run-time `import()` binds its names, but a classic script may load modules too.
+    if reference.form != RefForm::Dynamic {
+      js_modules.insert(reference.from_path);
+    }
     let own = reference.qualifier.is_some_and(|q| interner.text_of(q) == OWN_MODULE);
     let local = if reference.qualifier.is_some() { Some(reference.alias.unwrap_or(reference.name)) } else { reference.alias };
-    if let Some(local) = local.filter(|l| !own && !contested.contains(&(reference.from_path, *l))) {
+    // A run-time import counts only where it binds the name: one of a package outside the tree
+    // leaves it the module's unimported name (or the script's), never a guess by the name.
+    let unbound = |local: NameId<'i>| reference.form == RefForm::Dynamic && table.import_binding(reference.from_path, local).is_none();
+    if let Some(local) = local.filter(|l| !own && !contested.contains(&(reference.from_path, *l)) && !unbound(*l)) {
       js_imported.insert((reference.from_path, local));
     }
   }
@@ -1460,9 +1474,20 @@ pub fn seed_import_bindings<'i>(
 
 /// `(file, local name)` for each name a JavaScript or TypeScript file imports from more than
 /// one source (its own exports aside): see [`seed_import_bindings`].
-fn contested_js_names<'i>(interner: &'i Interner, qualified_imports: &[Reference<'i>]) -> rustc_hash::FxHashSet<(NameId<'i>, NameId<'i>)> {
+fn contested_js_names<'i>(
+  interner: &'i Interner,
+  table: &SymbolTable<'i>,
+  qualified_imports: &[Reference<'i>],
+) -> rustc_hash::FxHashSet<(NameId<'i>, NameId<'i>)> {
   let mut sources: rustc_hash::FxHashMap<(NameId<'i>, NameId<'i>), NameId<'i>> = rustc_hash::FxHashMap::default();
   let mut contested = rustc_hash::FxHashSet::default();
+  let mut buf = String::new();
+  // Two spellings of one file (`'./foo'`, `'./foo.js'`) are one source: the file each names,
+  // when both name one.
+  let mut file_of = |reference: &Reference<'i>, qualifier: NameId<'i>| {
+    let module = Reference { name: qualifier, qualifier: None, alias: None, ..*reference };
+    resolve_import_path(interner, table, &module, &mut buf).map(|(node, _)| node)
+  };
   for reference in qualified_imports {
     let Some(qualifier) = reference.qualifier else { continue };
     if interner.text_of(qualifier) == OWN_MODULE || !crate::Family::of_path(interner.text_of(reference.from_path)).is_javascript() {
@@ -1472,8 +1497,12 @@ fn contested_js_names<'i>(interner: &'i Interner, qualified_imports: &[Reference
     if interner.text_of(key.1) == "*" {
       continue; // `export * from` passes names on from every source it names
     }
-    if *sources.entry(key).or_insert(qualifier) != qualifier {
-      contested.insert(key);
+    let first = *sources.entry(key).or_insert(qualifier);
+    if first != qualifier {
+      let same_file = file_of(reference, first).is_some_and(|a| file_of(reference, qualifier) == Some(a));
+      if !same_file {
+        contested.insert(key);
+      }
     }
   }
   contested

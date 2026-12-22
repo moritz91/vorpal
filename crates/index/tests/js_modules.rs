@@ -117,6 +117,42 @@ fn each_require_form_binds_its_calls_to_what_the_module_exports() {
 }
 
 #[test]
+fn each_dynamic_import_form_binds_like_its_static_import() {
+  let got = calls("dynamic", &[
+    ("lib/util.js", "export function helper() {}\nexport function inner() {}\nexport function later() {}\n"),
+    ("lib/more.ts", "export function extra(): void {}\nexport function last(): void {}\n"),
+    ("other.js", "export function helper() {}\nexport function inner() {}\nexport function extra() {}\nexport function later() {}\nexport function last() {}\nexport function whole() {}\n"),
+    ("lib/whole.js", "export function whole() {}\n"),
+    ("app.js", "export async function run() {\n  const { helper, inner: in2 } = await import('./lib/util.js');\n  const w = await import('./lib/whole');\n  const ex = (await import('./lib/more')).extra;\n  helper(); in2(); w.whole(); ex();\n  import('./lib/util.js').then(({ later }) => later());\n}\n"),
+    ("page.ts", "export function go(): void {\n  import('./lib/more').then(({ last }: { last: () => void }) => last());\n}\n"),
+    // A classic script may load a module and stays a script: its other names keep the page's.
+    ("paint.js", "export function draw() {}\n"),
+    ("legacy.js", "async function boot() {\n  const { helper } = await import('./lib/util.js');\n  helper(); draw();\n}\n"),
+    // A package outside the tree binds nothing: in a module its name stays unguessed.
+    ("tools.js", "export function readFile() {}\n"),
+    ("wasm.js", "export async function load(url) {\n  const { readFile } = await import('node:fs/promises');\n  return readFile(url);\n}\n"),
+    // Two spellings of one file are one source, not two.
+    ("lib/foo.js", "export default function foo() {}\n"),
+    ("inline.js", "import foo from './lib/foo';\nexport async function both() {\n  const { default: foo2 } = await import('./lib/foo.js');\n  foo(); foo2();\n}\n"),
+  ]);
+  for want in [
+    bound("app.js", "helper", "lib/util.js"),
+    bound("app.js", "inner", "lib/util.js"),
+    bound("app.js", "whole", "lib/whole.js"),
+    bound("app.js", "extra", "lib/more.ts"),
+    bound("app.js", "later", "lib/util.js"),
+    bound("page.ts", "last", "lib/more.ts"),
+    bound("legacy.js", "helper", "lib/util.js"),
+    bound("inline.js", "foo", "lib/foo.js"),
+  ] {
+    assert!(got.contains(&want), "missing {want:?} in {got:#?}");
+  }
+  assert!(!got.iter().any(|c| c.2 == "other.js"), "the imported module, not a namesake: {got:#?}");
+  assert!(got.iter().any(|c| c.0 == "legacy.js" && c.1 == "draw" && c.2 == "paint.js"), "{got:#?}");
+  assert!(!got.iter().any(|c| c.0 == "wasm.js"), "{got:#?}");
+}
+
+#[test]
 fn a_package_stays_unbound_and_a_class_module_means_its_member() {
   let got = calls("require-none", &[
     ("lib/walker.js", "function walk() {}\nclass Walker {\n  static walk() { return walk(); }\n}\nmodule.exports = Walker;\n"),

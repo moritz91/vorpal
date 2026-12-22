@@ -57,6 +57,7 @@ fn form_tag(form: RefForm) -> u8 {
     RefForm::Method => 2,
     RefForm::MethodHinted => 3,
     RefForm::Constructed => 4,
+    RefForm::Dynamic => 5,
   }
 }
 
@@ -66,6 +67,7 @@ fn form_of(tag: u8) -> RefForm {
     2 => RefForm::Method,
     3 => RefForm::MethodHinted,
     4 => RefForm::Constructed,
+    5 => RefForm::Dynamic,
     _ => RefForm::Bare,
   }
 }
