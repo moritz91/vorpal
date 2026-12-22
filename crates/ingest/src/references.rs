@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 13;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 14;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3419,6 +3419,63 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
     args: Vec::new(),
     call_shape: 0,
   }));
+}
+
+/// The scripts of an HTML page are separate modules, each with its own imports, but they parse
+/// as one tree. A name two scripts import from different sources (`import { read } from
+/// './a.js'` in one, `from './b.js'` in the other) is given a local name of each script's own
+/// (`read#1`, `read#2`) in those scripts: in its imports and in the bare calls and qualifiers that
+/// use it. So each call binds to its own script's import. `scripts` are the byte ranges of the
+/// page's script elements in document order. Names imported once, or from one source by every
+/// script, are untouched.
+pub(crate) fn scope_page_scripts(scripts: &[Range<usize>], raw: &mut [RawRef<'_>]) {
+  if scripts.len() < 2 {
+    return;
+  }
+  let script_of = |at: u32| scripts.iter().position(|r| r.contains(&(at as usize)));
+  // Local name → the (script, source) pairs that import it.
+  let mut sources: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+  for r in raw.iter() {
+    let (RefKind::Import, Some(qualifier)) = (r.kind, r.qualifier.as_deref()) else { continue };
+    // A script's own exports (`#self`) are no source of a name.
+    if qualifier.starts_with('#') {
+      continue;
+    }
+    let Some(script) = script_of(r.start) else { continue };
+    let local = r.alias.as_deref().unwrap_or(&r.name);
+    if local == "*" {
+      continue;
+    }
+    let entry = sources.entry(local.to_string()).or_default();
+    if !entry.iter().any(|(s, q)| *s == script && q == qualifier) {
+      entry.push((script, qualifier.to_string()));
+    }
+  }
+  // Contested: imported by two scripts, from two sources.
+  let contested: HashMap<&str, Vec<usize>> = sources
+    .iter()
+    .filter(|(_, pairs)| pairs.iter().any(|(_, q)| *q != pairs[0].1) && pairs.iter().any(|(s, _)| *s != pairs[0].0))
+    .map(|(name, pairs)| (name.as_str(), pairs.iter().map(|(s, _)| *s).collect()))
+    .collect();
+  if contested.is_empty() {
+    return;
+  }
+  let scoped = |name: &str, script: usize| format!("{name}#{}", script + 1);
+  for r in raw.iter_mut() {
+    let Some(script) = script_of(r.start) else { continue };
+    let importing = |name: &str| contested.get(name).is_some_and(|s| s.contains(&script));
+    if r.kind == RefKind::Import && r.qualifier.is_some() {
+      let local = r.alias.as_deref().unwrap_or(&r.name).to_string();
+      if importing(&local) {
+        r.alias = Some(Cow::Owned(scoped(&local, script)));
+      }
+    } else if r.qualifier.is_none() && r.form.is_bare() && importing(&r.name) {
+      let name = scoped(&r.name, script);
+      r.name = Cow::Owned(name);
+    } else if let Some(qualifier) = r.qualifier.as_deref().filter(|q| importing(q)).map(|q| scoped(q, script)) {
+      r.qualifier = Some(Cow::Owned(qualifier));
+    }
+  }
 }
 
 /// The names of a Rust use list (`{b, c::d, e as f, g::{h}}`) under `qualifier`, the last

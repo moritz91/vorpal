@@ -1508,6 +1508,18 @@ impl OutlineExtractor {
       // Same canonicalization for references (attribution reads spans, so order is free to
       // normalize); untouched for injection-free files.
       raw.sort_by_key(|r| (r.start, r.end));
+      // An HTML page's scripts parse as one tree but are modules of their own: a name two of
+      // them import from different sources binds in each to its own import.
+      if lang == SgLang::Builtin(vorpal_language::SupportLang::Html) {
+        let scripts: Vec<std::ops::Range<usize>> = grep
+          .root()
+          .dfs()
+          .filter(|node| node.kind() == "script_element")
+          .filter_map(|node| node.children().find(|child| child.kind() == "raw_text"))
+          .map(|text| text.range())
+          .collect();
+        crate::references::scope_page_scripts(&scripts, &mut raw);
+      }
     }
     // File-local type knowledge (G-M1): fold captured bindings into name → (type, origin),
     // poisoning any name bound to disagreeing types — conservative by design. Binding order
