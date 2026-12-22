@@ -134,6 +134,12 @@ fn each_dynamic_import_form_binds_like_its_static_import() {
     // Two spellings of one file are one source, not two.
     ("lib/foo.js", "export default function foo() {}\n"),
     ("inline.js", "import foo from './lib/foo';\nexport async function both() {\n  const { default: foo2 } = await import('./lib/foo.js');\n  foo(); foo2();\n}\n"),
+    // Several loaded at once: each element of the pattern takes the import in its place.
+    ("lib/a.js", "export function fromA() {}\n"),
+    ("lib/b.js", "export function fromB() {}\n"),
+    ("lib/c.js", "export function fromC() {}\n"),
+    ("all.js", "export async function go() {\n  const [{ fromA }, b, , { fromC } = {}] = await Promise.all([import('./lib/a.js'), import('./lib/b.js'), load(), import('./lib/c.js')]);\n  fromA(); b.fromB(); fromC();\n}\n"),
+    ("then.js", "export function go() {\n  Promise.all([import('./lib/b.js')]).then(([{ fromB: viaThen }]) => viaThen());\n}\n"),
   ]);
   for want in [
     bound("app.js", "helper", "lib/util.js"),
@@ -144,6 +150,10 @@ fn each_dynamic_import_form_binds_like_its_static_import() {
     bound("page.ts", "last", "lib/more.ts"),
     bound("legacy.js", "helper", "lib/util.js"),
     bound("inline.js", "foo", "lib/foo.js"),
+    bound("all.js", "fromA", "lib/a.js"),
+    bound("all.js", "fromB", "lib/b.js"),
+    bound("all.js", "fromC", "lib/c.js"),
+    bound("then.js", "fromB", "lib/b.js"),
   ] {
     assert!(got.contains(&want), "missing {want:?} in {got:#?}");
   }

@@ -29,7 +29,7 @@ use vorpal_resolve::{RefForm, RefKind};
 
 /// Product capture policy, independent of the parser and near-clone token seed.
 /// Increment when reference semantics change without a grammar or rule change.
-pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 14;
+pub(crate) const REFERENCE_CAPTURE_VERSION: u32 = 15;
 
 type SgNode<'t> = Node<'t, StrDoc<SgLang>>;
 /// The walk's node type, exported for the typefacts capture module (same doc, same lifetime).
@@ -3317,7 +3317,9 @@ fn call_callee_name<'t>(callee: &SgNode<'t>) -> Option<Cow<'t, str>> {
 /// or one name (`const h = require('./m').g`), like `import { f, g as h }`, of a package as of a
 /// file. `await` and parentheses around the call are seen through (`const { f } = await
 /// import('./m')`, `(await import('./m')).g`), and so is a `.then` callback's first parameter
-/// (`import('./m').then(({ f }) => f())`), which binds what a declaration would. An `import()`'s
+/// (`import('./m').then(({ f }) => f())`), which binds what a declaration would, and so is an
+/// element of `Promise.all([…])` destructured by place (`const [{ f }] = await
+/// Promise.all([import('./m')])`). An `import()`'s
 /// references are [`RefForm::Dynamic`]: they bind alike, but leave a classic script a script.
 fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'t>>) {
   let range = node.range();
@@ -3333,8 +3335,10 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
     }
     value
   };
-  let declared = |value: &SgNode<'t>| {
-    let value = wrapped(value);
+  // What takes `value` (the call, as `wrapped` gives it): a declaration's name or pattern, or a
+  // `.then` callback's first parameter.
+  let takes = |value: &SgNode<'t>| {
+    let value = value.clone();
     if let Some(name) = value.parent().filter(|p| p.kind() == "variable_declarator" && p.field("value").is_some_and(|v| same(&v, &value))).and_then(|p| p.field("name")) {
       return Some(name);
     }
@@ -3355,6 +3359,51 @@ fn emit_require<'t>(node: &SgNode<'t>, from: NodeId, pending: &mut Vec<Pending<'
       "required_parameter" | "optional_parameter" => parameter.field("pattern"),
       _ => Some(parameter),
     }
+  };
+  // The position of `item` among a list's elements (`array`, `array_pattern`): commas counted, so
+  // an elided slot (`[, b]`) keeps its place.
+  let position = |list: &SgNode<'t>, item: &SgNode<'t>| {
+    let mut at = 0;
+    for child in list.children() {
+      if child.kind() == "," {
+        at += 1;
+      } else if same(&child, item) {
+        return Some(at);
+      }
+    }
+    None
+  };
+  let element = |list: &SgNode<'t>, wanted: usize| {
+    let mut at = 0;
+    for child in list.children() {
+      if child.kind() == "," {
+        at += 1;
+      } else if child.is_named() && at == wanted {
+        // A default (`[{ f } = {}]`) binds its left side.
+        return if child.kind() == "assignment_pattern" { child.field("left") } else { Some(child) };
+      }
+    }
+    None
+  };
+  let declared = |value: &SgNode<'t>| {
+    let value = wrapped(value);
+    if let Some(taker) = takes(&value) {
+      return Some(taker);
+    }
+    // One of several loaded at once: `const [{ f }, g] = await Promise.all([import('./a'), …])`,
+    // or the same through `.then(([{ f }, g]) => …)`. The array pattern's element in the import's
+    // place takes it.
+    let array = value.parent().filter(|p| p.kind() == "array")?;
+    let call = array.parent().filter(|p| p.kind() == "arguments")?.parent().filter(|p| p.kind() == "call_expression")?;
+    let function = call.field("function").filter(|f| f.kind() == "member_expression")?;
+    if function.field("object")?.text() != "Promise" || function.field("property")?.text() != "all" {
+      return None;
+    }
+    if call.field("arguments")?.children().find(|c| c.is_named()).is_none_or(|first| !same(&first, &array)) {
+      return None;
+    }
+    let pattern = takes(&wrapped(&call)).filter(|p| p.kind() == "array_pattern")?;
+    element(&pattern, position(&array, &value)?)
   };
   // Packages too, as `import { f } from 'pkg'` records them: the names a file takes from a
   // package are its own, so a call of one is no other file's by the name alone.
