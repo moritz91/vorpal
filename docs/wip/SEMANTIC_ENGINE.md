@@ -801,6 +801,14 @@ or reviewed by that session.
   2026-12-21).
 - **Built since:** the GPU worker batching query embeddings and searches on one device
   (§10 milestone 5, 2026-12-21): 16 agents on 515 629 rows at 235 queries a second, from 138.
+- **Built since:** f16 weights converted at first use (a client of the shared server stays at
+  11 MB), and document fills sent to the shared server (2026-12-21).
+- **Changed by decision (2026-12-22):** the encoder is on by default wherever it is installed:
+  with no global `encoder.dir`, the installed model is selected (f32 before f16), and
+  `vorpal disable` writes `off`. It is still never downloaded unasked. Queries and fills go
+  to a running `vorpal serve-encoder` without `VORPAL_QUERY_ENCODER=shared`, silently falling
+  back to the CPU when none answers. The milestone 3 and 8 cost case for the lexical default
+  (a model per process, 0.3 s CPU queries) no longer holds once one server holds the model.
 - **Dropped by decision:** statements as nodes and model-written summaries (milestone 6);
   calls through shared global objects in JavaScript, which only one project used
   (`docs/CALL_EVIDENCE.md`).

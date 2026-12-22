@@ -69,7 +69,8 @@ pub fn semantic_enable(variant: &str, root: Option<String>) -> PyResult<String> 
   Ok(dir.display().to_string())
 }
 
-/// Remove the global enable; returns whether anything was enabled.
+/// Turn the global encoder off (also shadows an installed model's default); returns
+/// whether it was on.
 #[pyfunction]
 pub fn semantic_disable() -> PyResult<bool> {
   disable_global().map_err(PyRuntimeError::new_err)

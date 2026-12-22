@@ -50,7 +50,8 @@ pub fn semantic_enable(variant: String, root: Option<String>) -> napi::Result<St
   Ok(dir.display().to_string())
 }
 
-/// Remove the global enable; returns whether anything was enabled.
+/// Turn the global encoder off (also shadows an installed model's default); returns
+/// whether it was on.
 #[napi]
 pub fn semantic_disable() -> napi::Result<bool> {
   disable_global().map_err(napi::Error::from_reason)

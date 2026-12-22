@@ -182,12 +182,7 @@ pub fn tune_index(
             .ok()
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty() && text != "off")
-            .or_else(|| {
-              let path = models::global_selection_path().ok()?;
-              std::fs::read_to_string(path)
-                .ok()
-                .map(|text| text.trim().to_string())
-            });
+            .or_else(|| models::global_encoder_selection().map(|dir| dir.display().to_string()));
           if let Some(model_dir) = pinned {
             crate::write_encoder_selection(index_root, Path::new(&model_dir))
               .map_err(|e| format!("writing encoder.dir: {e}"))?;
