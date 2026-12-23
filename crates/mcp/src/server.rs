@@ -516,10 +516,11 @@ impl Server {
 /// Guidance a client may show its model once; the tool descriptions carry the details.
 pub(crate) const INSTRUCTIONS: &str = "Knowledge graph of one indexed repository. Call `graph` \
 (relation: callers | callees | references | importers | implementors | type_users | similar | \
-observed | tests), `reachable`, `snippet`, or `why` DIRECTLY with the exact symbol name; use `node` \
+observed | tests | related), `reachable`, `snippet`, or `why` DIRECTLY with the exact symbol name; use `node` \
 or `search` only when the name is unknown or ambiguous. Every graph, reachable, and why \
 result is the complete resolved set at the grade each row states — never confirm it with \
-search, code_search, or grep; callers and callees rows already carry the call-site line. \
+search, code_search, or grep (only `related` is a resemblance, not a link: before changing a \
+symbol, ask it for counterparts elsewhere that may need the same change); callers and callees rows already carry the call-site line. \
 A relationship row is context for the question asked, not a new task: importers and callers \
 are consumers of a symbol, not defects. Stay inside the user's area: pass `within` (path \
 prefixes) or set it once with `scope`; read `outsideScope` and `frontier` instead of \
@@ -3028,6 +3029,35 @@ impl Server {
         let data = selected_data(selected, args)?;
         Ok((text, data))
       }
+      "related" => {
+        // Definitions of other files that resemble the symbol though nothing links them
+        // (vorpal_index::related): a resemblance to look at, never an edge.
+        let target = graph_target(args, str_arg("name")?);
+        self.kg()?;
+        let selected = vorpal_index::records::resembling_records(&self.index_dir, &target, 10).map_err(ToolError::from)?;
+        let text = match &selected {
+          vorpal_index::records::Selected::NoMatch => {
+            format!("(no results for '{}' — no symbol matches that selector)\n", target.name)
+          }
+          vorpal_index::records::Selected::Ambiguous(candidates) => format!(
+            "ambiguous: '{}' matches {} definitions — refine with path/kind/id, or all: true\n",
+            target.name,
+            candidates.len()
+          ),
+          vorpal_index::records::Selected::Hits(hits) if hits.is_empty() => {
+            format!("nothing in other files resembles '{}' closely\n", target.name)
+          }
+          vorpal_index::records::Selected::Hits(hits) => hits
+            .iter()
+            .map(|r| {
+              let meaning = r.meaning.map_or(String::new(), |m| format!(", meaning {m}%"));
+              format!("~related~ {} {} (not linked; words {}%{meaning})\n", r.node.name, r.node.path, r.words)
+            })
+            .collect(),
+        };
+        let data = selected_data(selected, args)?;
+        Ok((text, data))
+      }
       "observed" => {
         // Runtime-observed calls (ADOPTION #26): rows from ingested traces, each flagged
         // with whether the static graph already carries the edge — `false` is dynamic
@@ -3565,7 +3595,7 @@ const ALL_TOOL_NAMES: &[&str] = &[
 /// max_depth: 1` detour for the most basic outbound question.
 const GRAPH_RELATIONS: &[&str] = &[
   "callers", "callees", "references", "importers", "implementors", "type_users", "similar",
-  "observed", "tests",
+  "observed", "tests", "related",
 ];
 
 /// The tool declarations `tools/list` returns for `profile`: filtered by the one membership
@@ -3700,7 +3730,7 @@ pub(crate) fn tool_declarations(profile: Profile) -> Vec<Value> {
     ),
     tool(
       "graph",
-      "Neighbours by relation, nearest file first: the COMPLETE resolved set at the stated grade; rows outside `within` are counted. callers/callees carry the call-site line; tests: via callers.",
+      "Neighbours by relation, nearest file first: COMPLETE resolved set at the stated grade; rows outside `within` counted. callers/callees carry the call line; related: lookalikes.",
       with(&with(&sel, within.clone()), json!({"relation": {"type": "string", "enum": GRAPH_RELATIONS}, "mentions": {"type": "boolean"}})),
       &["relation", "name"],
     ),

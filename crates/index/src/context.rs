@@ -7,9 +7,13 @@
 //! the graph adds what an engineer reads next — the callees (upstream), the callers
 //! (downstream, with the call-site line), the nearest tests (through up to three calls,
 //! [`crate::tests_for`]), and verified near-clones —
-//! each labelled with the edge and its resolution grade. Similarity of embeddings is never
-//! presented as a relation here: `similar` items come only from the graph's MinHash
-//! `SIMILAR_TO` edges (measured token-shingle overlap).
+//! each labelled with the edge and its resolution grade. `similar` items come only from the
+//! graph's MinHash `SIMILAR_TO` edges (measured token-shingle overlap).
+//!
+//! A definition the caller NAMES also brings `related` items: definitions of other files that
+//! resemble it in wording and meaning though nothing links them ([`crate::related`]), such as its
+//! counterpart in another language. They are a resemblance, not a relation: their `why` says so,
+//! they carry no grade, enter as signatures only, and rank below every call and test.
 //!
 //! Definitions named in the focus are packed first, signature and source, the source cut to an
 //! equal share of the budget where they don't all fit: they are what was asked for. The rest is
@@ -17,7 +21,7 @@
 //! signature (value order), then the most valuable are upgraded to their source while the
 //! budget lasts. Values: a named definition = 1; the `r`-th most used definition of a named
 //! file = 0.5/(1+r/4); anchor at fused rank `r` = 1/(1+r); a related item = its anchor's
-//! value × the role factor (callee/caller 0.5, test 0.4 / calls between, similar 0.3), best kept. Tokens are
+//! value × the role factor (callee/caller 0.5, test 0.4 / calls between, similar 0.3, related 0.1), best kept. Tokens are
 //! estimated as bytes / 4. Source text comes only through `read_indexed_source_with`
 //! (verified against the generation), so line numbers and bodies match the graph that
 //! answered; an unverifiable file contributes signatures only.
@@ -38,6 +42,9 @@ const EXPANDED_ANCHORS: usize = 5;
 /// Neighbours taken per relation per anchor (callers and tests most-used first; callees
 /// most specific first).
 const PER_RELATION: usize = 4;
+/// Related definitions of one named definition; several named ones share [`RELATED_IN_ALL`].
+const RELATED: usize = 5;
+const RELATED_IN_ALL: usize = 8;
 /// Source bytes of one item's body.
 const BODY_BYTES: usize = 2400;
 /// The anchors fetched from the planner: a floor, plus one per this many budget tokens —
@@ -70,7 +77,7 @@ impl ContextFocus {
 
 #[derive(Serialize, Debug, Clone)]
 pub struct ContextItem {
-  /// anchor | callee | caller | test | similar
+  /// anchor | callee | caller | test | similar | related
   pub role: &'static str,
   #[serde(flatten)]
   pub node: NodeRecord,
@@ -249,6 +256,8 @@ impl Searcher {
     };
     // `VORPAL_CONTEXT_EXPAND=off`: anchors only (the graph-expansion ablation).
     let expanded = if std::env::var_os("VORPAL_CONTEXT_EXPAND").is_some_and(|v| v == "off") { 0 } else { EXPANDED_ANCHORS };
+    // `VORPAL_CONTEXT_RELATED=off`: without them (their ablation).
+    let related = std::env::var_os("VORPAL_CONTEXT_RELATED").is_none_or(|v| v != "off");
     for &(anchor, value) in anchors.iter().take(expanded) {
       let node = NodeId::new(anchor);
       let name = kg.node(node).map(|v| v.name.to_string()).unwrap_or_default();
@@ -280,6 +289,14 @@ impl Searcher {
       for (n, conf) in kg.outgoing_with_confidence(node, EdgeType::SIMILAR_TO).into_iter().take(PER_RELATION) {
         if is_row(n.raw()) {
           offer(n.raw(), value * 0.3, "similar", format!("near-clone of {name} ({conf}% shingles)"), None, Some(anchor));
+        }
+      }
+      if related && asked.contains(&anchor) {
+        let share = (RELATED_IN_ALL / asked.len()).clamp(1, RELATED);
+        for (rank, hit) in self.related(node, share, false).unwrap_or_default().into_iter().enumerate() {
+          // Best first among themselves, all below the farthest test.
+          let value = value * 0.1 / (1.0 + rank as f32 / 10.0);
+          offer(hit.id, value, "related", format!("similar to {name}, but nothing links them"), None, Some(anchor));
         }
       }
     }
@@ -325,7 +342,7 @@ impl Searcher {
           if cut < end {
             text.push_str("\n…");
           }
-          (Some([line_of(b, start), line_of(b, end.saturating_sub(1))]), Some(text))
+          (Some([line_of(b, start), line_of(b, end.saturating_sub(1))]), (role != "related").then_some(text))
         }
         _ => (None, None),
       };

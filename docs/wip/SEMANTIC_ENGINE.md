@@ -694,6 +694,28 @@ or reviewed by that session.
   from 44%: package and crate names bind to their source, grouped Rust `use` lists, and calls
   inside Rust expression macros (`assert_eq!`, `vec!`, `matches!`, …), see
   `docs/CALL_EVIDENCE.md`.
+- **Related code (2026-12-22, asked for by the owner):** `vorpal_index::related` finds the
+  definitions of other files that resemble one, though nothing links them: a counterpart in another
+  language, a second implementation of a rule. Context packs carry up to 5 as `related` items for a
+  definition the caller names (8 in all for several), as signatures below every call and test; MCP
+  `graph` has `relation: "related"` (near-clones included). They are computed for the question from
+  the text tier, with the definition's own text as the query; its stored vector helps to order them.
+  No encoder runs and nothing is stored. §4.5 stands: resemblance is no edge of the graph.
+  - Why on demand and not a stored neighbour graph: exact neighbours cost milliseconds; CAGRA's
+    edges (degree 16) are true top-16 neighbours only 50 to 57% of the time, and about 6% of them
+    change when it is rebuilt on the same rows.
+  - Measured on Loom: of the definitions in other files that agents cited as evidence for a
+    statement about a definition (248 of them), 5 related items add 0.23 of recall to what the graph
+    links (95% interval 0.18 to 0.27). Of the related items, 12 to 13% changed in the same step as
+    the definition at some time on Loom, vcs-lab and this repository; of random definitions, 0.1 to
+    0.9%.
+  - A candidate needs a fifth of the definition's own BM25 score. The floor was set on Loom and
+    vcs-lab and held here. What the vectors alone brought up was right 0 to 10% of the time and is
+    left out.
+  - Cost: 1.5 to 2.1 ms per definition there, 5.6 ms here with the grammars. No caller, callee or
+    test left a pack for them; at 600 tokens 13 to 16% of the other items lost their source to a
+    signature, at 1,500 tokens 6 to 9%.
+  - Not measured: whether agents do better work with them.
 - **Invariants of neighbouring code (in Loom):** statements are Loom's (the split of
   2026-12-16), so the relation lives there. `knowledge_context` brings statements about the
   named definitions and about their callers and callees one hop away, binding ones
