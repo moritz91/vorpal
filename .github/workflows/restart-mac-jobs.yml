@@ -9,8 +9,6 @@ name: Restart Mac jobs
 #
 # It never checks out or runs code of the run it looks at. GitHub starts it from main only.
 on:
-  push:
-    branches: [intel-mac-runners]
   workflow_run:
     workflows: [macOS, Objective-C Foundation, Release fork CLI]
     types: [completed]
@@ -35,8 +33,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RUNS: repos/${{ github.repository }}/actions/runs
-      RUN: ${{ github.event.workflow_run.id || inputs.run || '51203825495' }}
-      RESTART: ${{ github.event_name == 'workflow_run' || inputs.restart || github.event_name == 'push' }}
+      RUN: ${{ github.event.workflow_run.id || inputs.run }}
+      RESTART: ${{ github.event_name == 'workflow_run' || inputs.restart }}
     steps:
       - name: Restart the run if only Macs were missing
         shell: bash
