@@ -1,0 +1,61 @@
+name: Restart Mac jobs
+
+# GitHub is often short of Mac machines. A job that gets none within 15 minutes is cancelled
+# before its first step, and its run counts as failed although nothing ran. This restarts such
+# a run, at most three times.
+#
+# It leaves a run alone when any job failed for another reason, so real failures stay visible,
+# and when somebody cancelled it (the run is then "cancelled", not "failure").
+#
+# It never checks out or runs code of the run it looks at. GitHub starts it from main only.
+on:
+  workflow_run:
+    workflows: [macOS, Objective-C Foundation, Release fork CLI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Id of the run to look at
+        required: true
+      restart:
+        description: Restart it if it qualifies (otherwise only say so)
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+
+jobs:
+  restart:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUNS: repos/${{ github.repository }}/actions/runs
+      RUN: ${{ github.event.workflow_run.id || inputs.run }}
+      RESTART: ${{ github.event_name == 'workflow_run' || inputs.restart }}
+    steps:
+      - name: Restart the run if only Macs were missing
+        shell: bash
+        run: |
+          run=$(gh api "$RUNS/$RUN" --jq '"\(.conclusion) \(.run_attempt)"')
+          read -r conclusion attempt <<< "$run"
+          # Jobs that did not succeed, split into those that never got a Mac and the others.
+          jobs=$(gh api --paginate "$RUNS/$RUN/jobs?per_page=100" --jq '.jobs[]' | jq -rs '
+            map(select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"))
+            | map(.conclusion == "cancelled" and (.steps | length) == 0 and (.runner_id // 0) == 0
+                  and any(.labels[]; startswith("macos")))
+            | "\(map(select(.)) | length) \(map(select(. | not)) | length)"')
+          read -r no_mac other <<< "$jobs"
+          echo "Run $RUN: $conclusion, attempt $attempt; $no_mac without a Mac, $other failed otherwise"
+          if [[ $conclusion != failure || $no_mac -eq 0 || $other -ne 0 ]]; then
+            echo "Not restarted: a missing Mac is not the only reason"
+          elif (( attempt > 3 )); then
+            echo "Not restarted: already restarted three times"
+          elif [[ $RESTART != true ]]; then
+            echo "Would be restarted"
+          else
+            gh api --silent -X POST "$RUNS/$RUN/rerun-failed-jobs"
+            echo "Restarted"
+          fi
