@@ -5,7 +5,7 @@ name: macOS
 # takes long, and merges are gated by CI's Linux and Windows jobs.
 #
 # Apple silicon (macos-15) is what most Macs are, and the encoder has code of its own for it.
-# GitHub is often short of those machines and then cancels the job before its first step;
+# GitHub is often short of those machines (restart-mac-jobs.yml then tries again);
 # Intel (macos-15-intel) answers for everything that doesn't depend on the processor.
 on:
   workflow_dispatch:
