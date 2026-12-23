@@ -849,4 +849,10 @@ or reviewed by that session.
   excludes are indexed (zod +10,017 call links); ES files that only export are modules; other
   macros' arguments parse when they are expressions; a name an HTML page's scripts import from
   two sources binds in each script to that script's import.
-  Names a dynamic `import()` binds are imports since 2026-12-22 (Vite +11 call links, zod +28).
+  Names a dynamic `import()` binds are imports since 2026-12-22 (Vite +11 call links, zod +28),
+  and so are names destructured from `Promise.all([import(…), …])`, by position (Vite +4).
+- **Fixed 2026-12-22 (`docs/CALL_EVIDENCE.md`):** a call on a JavaScript built-in object
+  (`Promise.all`, `Array.from`, `Object.keys`, `Number.isInteger`, …) no longer binds to a
+  project function of the same name, unless the file imports or defines that object itself
+  (a polyfill). Calls through `window.` and `globalThis.` are not affected. 439 call links
+  went across eight measured projects, all wrong; none was gained or moved.
