@@ -1192,6 +1192,11 @@ impl DenseSidecar {
     Some((ids, scales, codes, halves))
   }
 
+  /// Every row: its node, and its vector's half-precision numbers, one vector after the other.
+  pub(crate) fn rows(&self) -> Option<(&[u64], &[u16])> {
+    self.sections().map(|(ids, _, _, halves)| (ids, halves))
+  }
+
   /// The stored vector of a node, `None` where it has no row.
   pub(crate) fn vector(&self, id: u64) -> Option<Vec<f32>> {
     let (ids, _, _, halves) = self.sections()?;
@@ -1524,6 +1529,34 @@ mod surface_tests {
       "def ingest(path): \"\"\"Load folded stacks.\"\"\" x = 1"
     );
     assert_eq!(body_head(src, (end, end)), "");
+  }
+}
+
+#[cfg(test)]
+mod rows_tests {
+  use super::{DenseSidecar, Rows, quantize_row, row_to_f16, write_sidecar};
+
+  /// What a host reads of the channel is what was written, row by row.
+  #[test]
+  fn every_row_comes_back_with_its_node() {
+    let dim = 4;
+    let mut rows = Rows { ids: vec![], scales: vec![], codes: vec![], halves: vec![] };
+    for (id, row) in [(7u64, [1.0f32, 0.0, 0.0, 0.0]), (3, [0.0, 0.6, -0.8, 0.0])] {
+      let (mut codes, mut halves) = (vec![0i8; dim], vec![0u16; dim]);
+      rows.scales.push(quantize_row(&row, &mut codes));
+      row_to_f16(&row, &mut halves);
+      rows.ids.push(id);
+      rows.codes.extend(codes);
+      rows.halves.extend(halves);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write_sidecar(dir.path(), 42, dim, &rows).unwrap();
+    assert!(DenseSidecar::load(dir.path(), 41).is_none(), "another generation's");
+    let sidecar = DenseSidecar::load(dir.path(), 42).unwrap();
+    let (ids, halves) = sidecar.rows().unwrap();
+    assert_eq!((ids, halves), (&rows.ids[..], &rows.halves[..]));
+    let second: Vec<f32> = halves[4..].iter().map(|&h| vorpal_ann::encoder::f16_bits_to_f32(h)).collect();
+    assert_eq!(sidecar.vector(3).unwrap(), second);
   }
 }
 

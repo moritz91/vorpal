@@ -2999,6 +2999,37 @@ pub fn warm_ann(index_dir: &Path) -> Result<(), Box<dyn Error>> {
   warm_ann_with(index_dir, WarmOptions::default())
 }
 
+/// The meaning of every definition a generation's vector channel covers, for a host that compares
+/// definitions with each other (Loom's semantic map).
+pub struct DefinitionVectors {
+  /// The node of each row.
+  pub nodes: Vec<vorpal_kg::NodeId>,
+  /// The numbers of one row.
+  pub dim: usize,
+  /// `nodes.len() * dim` half-precision numbers, as stored.
+  pub halves: Vec<u16>,
+  /// Whether every definition the channel is for has a row; not while a capped fill is under way.
+  pub complete: bool,
+  /// Which encoder made them: only vectors of the same one can be compared.
+  pub model: u128,
+}
+
+/// [`DefinitionVectors`] of the generation `kg` was loaded from. `None` without an encoder, or
+/// before its first fill ([`warm_ann`]).
+pub fn definition_vectors(generation_dir: &Path, kg: &Kg) -> Option<DefinitionVectors> {
+  let stamp = stamp_of(kg);
+  let record = dense::read_record(generation_dir).filter(|record| record.stamp == stamp)?;
+  let sidecar = dense::DenseSidecar::load(generation_dir, stamp)?;
+  let (ids, halves) = sidecar.rows()?;
+  Some(DefinitionVectors {
+    nodes: ids.iter().map(|&id| vorpal_kg::NodeId::new(id)).collect(),
+    dim: halves.len().checked_div(ids.len()).unwrap_or(0),
+    halves: halves.to_vec(),
+    complete: record.complete && record.coverage == ids.len(),
+    model: record.model_identity,
+  })
+}
+
 /// How a warm ended: the tier is current, or a caller asked it to stop at a phase boundary
 /// (nothing half-written — every artifact commits by tmp+rename with the stamp last).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
