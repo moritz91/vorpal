@@ -1,10 +1,20 @@
 name: macOS
 
-# The whole workspace on macOS (Apple silicon): the Linux job's tests, where FSEvents,
+# The whole workspace on macOS: the Linux job's tests, where FSEvents,
 # APFS and the Mach-O toolchain stand in for inotify, ext4 and ELF. Manual only: a run
 # takes long, and merges are gated by CI's Linux and Windows jobs.
+#
+# Apple silicon (macos-15) is what most Macs are, and the encoder has code of its own for it.
+# GitHub is often short of those machines and then cancels the job before its first step;
+# Intel (macos-15-intel) answers for everything that doesn't depend on the processor.
 on:
   workflow_dispatch:
+    inputs:
+      machine:
+        description: Apple silicon (macos-15) or Intel (macos-15-intel)
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
 
 permissions:
   contents: read
@@ -14,8 +24,8 @@ env:
 
 jobs:
   test:
-    name: test (macOS)
-    runs-on: macos-15
+    name: test (${{ inputs.machine }})
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
