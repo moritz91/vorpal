@@ -2,7 +2,8 @@ name: Restart Mac jobs
 
 # GitHub is often short of Mac machines. A job that gets none within 15 minutes is cancelled
 # before its first step, and its run counts as failed although nothing ran. This restarts such
-# a run, at most three times.
+# a run, at most three times: after 30 minutes, then 1 hour, then 2 hours, because a shortage
+# often lasts longer than an hour. Started by hand it doesn't wait.
 #
 # It leaves a run alone when any job failed for another reason, so real failures stay visible,
 # and when somebody cancelled it (the run is then "cancelled", not "failure").
@@ -29,12 +30,13 @@ jobs:
   restart:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 130
     env:
       GH_TOKEN: ${{ github.token }}
       RUNS: repos/${{ github.repository }}/actions/runs
       RUN: ${{ github.event.workflow_run.id || inputs.run }}
       RESTART: ${{ github.event_name == 'workflow_run' || inputs.restart }}
+      WAIT: ${{ github.event_name == 'workflow_run' }}
     steps:
       - name: Restart the run if only Macs were missing
         shell: bash
@@ -56,6 +58,17 @@ jobs:
           elif [[ $RESTART != true ]]; then
             echo "Would be restarted"
           else
+            if [[ $WAIT == true ]]; then
+              waits=(30 60 120)
+              minutes=${waits[attempt - 1]}
+              echo "Waiting $minutes minutes"
+              sleep "${minutes}m"
+              now=$(gh api "$RUNS/$RUN" --jq '"\(.conclusion) \(.run_attempt)"')
+              if [[ $now != "$run" ]]; then
+                echo "Not restarted: somebody restarted it in the meantime"
+                exit 0
+              fi
+            fi
             gh api --silent -X POST "$RUNS/$RUN/rerun-failed-jobs"
             echo "Restarted"
           fi
